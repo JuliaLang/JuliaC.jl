@@ -83,6 +83,10 @@ Base.@ccallable "pair_box_sum" function pair_box_sum(b::CPairBox)::Float64
     return b.values[1] + b.values[2]
 end
 
+Base.@ccallable function unnamed_arguments(::Int32, _::Int32)::Int32
+    return 0
+end
+
 export countsame, copyto_and_sum
 
 # FIXME? varargs
