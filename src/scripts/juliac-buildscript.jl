@@ -2,8 +2,11 @@
 
 # Script to run in the process that generates juliac's object file output
 
+const HAS_DEINIT_API = isdefined(Base, :__init_build)
+const HAS_IMAGE_EMISSION_API = isdefined(Base.Compiler, :write_image)
+
 # Initialize some things not usually initialized when output is requested
-if !isdefined(Base, :__init_build)
+if !HAS_DEINIT_API
     Sys.__init__()
     Base.reinit_stdio()
     Base.init_depot_path()
@@ -155,7 +158,10 @@ end
 
 # Run the verifier in the current world (before build-script modifications),
 # so that error messages and types print in their usual way.
-Core.Compiler._verify_trim_world_age[] = Base.get_world_counter()
+verify_world = Base.get_world_counter()
+if !HAS_IMAGE_EMISSION_API
+    Core.Compiler._verify_trim_world_age[] = verify_world
+end
 
 if Base.JLOptions().trim != 0
     include(joinpath(scripts_dir, "juliac-trim-base.jl"))
@@ -178,7 +184,7 @@ end
 entrypoint(Base.trypoptask, (Base.StickyWorkqueue,))
 entrypoint(Base.checktaskempty, ())
 
-if !isdefined(Base, :__uninit_build)
+if !HAS_DEINIT_API
     empty!(Core.ARGS)
     empty!(Base.ARGS)
     empty!(LOAD_PATH)
@@ -202,4 +208,61 @@ if Base.JLOptions().trim != 0
         invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
         const invokelatest = invokelatest_trimmed
     end
+end
+
+function verify_trim(code, verify_world::UInt)
+    Compiler = Base.Compiler
+    trim = Base.JLOptions().trim
+    trim in (Compiler.TRIM_SAFE, Compiler.TRIM_UNSAFE_WARN) || return nothing
+    onlywarn = trim == Compiler.TRIM_UNSAFE_WARN
+    try
+        Core._call_in_world(verify_world, Compiler.TrimVerifier.verify_typeinf_trim,
+                            stderr, code.codeinfos, onlywarn)
+    catch e
+        e isa Core.TrimFailure || rethrow()
+        exit(1)
+    end
+    return nothing
+end
+
+function inference_worlds(trim::Bool)
+    latest = Base.get_world_counter()
+    compiler_world = unsafe_load(cglobal(:jl_typeinf_world, UInt))
+    # An untrimmed image keeps the compiler, so also infer for the compiler's own world
+    if trim || compiler_world in (0, latest)
+        return UInt[latest]
+    end
+    return UInt[compiler_world, latest]
+end
+
+# Modified version of Compiler.write_compiler_output (default image pipeline) with trim
+# verification + image strip features enabled.
+function write_compiler_output(verify_world::UInt)
+    Compiler = Base.Compiler
+    opts = Base.JLOptions()
+    path(p::Ptr{UInt8}) = p == C_NULL ? nothing : unsafe_string(p)
+
+    Compiler.wait_for_other_tasks()
+    trim = opts.trim != 0
+    compile_all = opts.compile_enabled == Base.JL_OPTIONS_COMPILE_ALL
+    code = Compiler.collect_and_infer_code(inference_worlds(trim); trim, compile_all)
+
+    # Check that the code can be trimmed, in the world from before the overrides above
+    verify_trim(code, verify_world)
+
+    native = Compiler.create_native(code; strip_ir = opts.strip_ir != 0) # JuliaC always writes native code
+
+    # Undo changes to Base's heap due to `__init__` etc.
+    Base.__uninit_build()
+
+    # Emit a combined (no split .ji) image
+    heap = Compiler.serialize_heap(code, native;
+                                   strip_ir = opts.strip_ir != 0,
+                                   strip_metadata = opts.strip_metadata != 0)
+    Compiler.write_image(heap, native; o = path(opts.outputo), bc = path(opts.outputbc))
+    return nothing
+end
+
+if HAS_IMAGE_EMISSION_API
+    write_compiler_output(verify_world)
 end
