@@ -60,7 +60,7 @@ end
     # 7. nested reductions with `init` inside a generator reduction
     # 8. regular expressions
     # 9. a matrix product through BLAS
-    # 10. `invokelatest` of a closure that throws
+    # 10. `invokelatest` of closures that throw, with one and two arguments
     output = readchomp(`$actual_exe arg1 arg2`)
     lines = split(output, '\n')
     @test length(lines) >= 10
@@ -73,7 +73,7 @@ end
     @test lines[7] == "nested reductions: 2 9.0"
     @test lines[8] == "regex: julia a#b#c# 4 true"
     @test lines[9] == "blas: 32.0"
-    @test lines[10] == "invokelatest: caught"
+    @test lines[10] == "invokelatest: caught 2"
 
     # stdlib JLL libraries the app uses, which on Windows are in `Sys.BINDIR`
     bundled = Set{String}()
