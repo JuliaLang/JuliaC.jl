@@ -47,7 +47,8 @@ jobs:
           # gcc-multilib brings x32 libraries, whose libstdc++ the probe of Julia 1.13 picks but
           # cannot load (fixed in JuliaLang/julia#65018); use the libstdc++ that Julia bundles
           echo "JULIA_PROBE_LIBSTDCXX=0" >> "$GITHUB_ENV"
-      - uses: julia-actions/cache@v3
+      # DIAGNOSTIC: start from an empty depot
+      # - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         with:
