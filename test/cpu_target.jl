@@ -74,6 +74,20 @@ isdefined(Sys, :sysimage_target) && push!(CPU_TARGET_CASES, "sysimage" => JuliaC
         run(`$(Base.julia_cmd()) --startup-file=no --project=$dep -e "using CpuTargetDep"`)
     end
 
+    # DIAGNOSTIC: the depot and the caches of the fixtures
+    function show_caches(when)
+        println("DIAG [$cpu_target] $when: DEPOT_PATH = ", DEPOT_PATH)
+        println("DIAG [$cpu_target] $when: JULIA_DEPOT_PATH = ", get(ENV, "JULIA_DEPOT_PATH", "<unset>"))
+        for depot in DEPOT_PATH, name in ("CpuTargetDep", "CpuTargetProject")
+            dir = joinpath(depot, "compiled", "v$(VERSION.major).$(VERSION.minor)", name)
+            isdir(dir) || continue
+            for f in readdir(dir; join=true)
+                println("DIAG [$cpu_target] $when: ", f, " ", filesize(f), " bytes, mtime ", mtime(f))
+            end
+        end
+    end
+    show_caches("before compile")
+
     outdir = mktempdir()
     exeout = joinpath(outdir, "cpu_target_app")
     img = JuliaC.ImageRecipe(
@@ -81,15 +95,20 @@ isdefined(Sys, :sysimage_target) && push!(CPU_TARGET_CASES, "sysimage" => JuliaC
         output_type = "--output-exe",
         trim_mode = "safe",
         cpu_target = cpu_target,
-        quiet = true,
+        quiet = false, # DIAGNOSTIC
+        verbose = true, # DIAGNOSTIC
     )
-    JuliaC.compile_products(img)
+    withenv("JULIA_DEBUG" => "loading") do # DIAGNOSTIC
+        JuliaC.compile_products(img)
+    end
+    show_caches("after compile")
     link = JuliaC.LinkRecipe(image_recipe=img, outname=exeout)
     JuliaC.link_products(link)
     JuliaC.bundle_products(JuliaC.BundleRecipe(link_recipe=link, output_dir=outdir))
 
     exe = joinpath(outdir, "bin", basename(exeout) * (Sys.iswindows() ? ".exe" : ""))
     out = Dict(split(l, '=', limit=2) for l in eachline(`$exe`))
+    println("DIAG [$cpu_target] app output: ", out)
     for pkg in ("app", "dep")
         # Precompile-time code sees the full target, features and every other target included
         @test out["$(pkg)_cpu_target"] == expected
