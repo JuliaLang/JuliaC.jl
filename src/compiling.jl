@@ -179,7 +179,8 @@ function compile_products(recipe::ImageRecipe)
     # This avoids failures when the project dir is read-only (e.g. installed packages).
     # project_arg may be a Project.toml path (from Base.active_project()) or a directory.
     project_dir = isdir(project_arg) ? project_arg : dirname(project_arg)
-    tmp_project = mktempdir()
+    # Use the realpath so `Pkg.precompile` caches match (JuliaLang/julia#65405)
+    tmp_project = realpath(mktempdir())
     for f in readdir(project_dir)
         src = joinpath(project_dir, f)
         dst = joinpath(tmp_project, f)
