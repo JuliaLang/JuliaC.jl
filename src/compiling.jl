@@ -137,9 +137,8 @@ function compile_products(recipe::ImageRecipe)
     if is_trim_enabled(recipe)
         push!(strip_args, "--strip-ir")
         push!(strip_args, "--strip-metadata")
-        # Detect trim support on 1.12 prereleases as well
-        supports_trim = (VERSION.major > 1 || VERSION.minor >= 12) || (:trim in fieldnames(typeof(Base.JLOptions())))
-        if supports_trim && recipe.trim_mode !== nothing
+        # Julia versions that write the image at exit take `--trim` themselves
+        if :trim in fieldnames(typeof(Base.JLOptions()))
             # On 1.12 prereleases, --trim requires --experimental; harmless on stable
             push!(strip_args, "--experimental")
             push!(strip_args, "--trim=$(recipe.trim_mode)")
@@ -243,6 +242,9 @@ function compile_products(recipe::ImageRecipe)
         cmd = `$cmd $a`
     end
     cmd = `$cmd $(joinpath(JuliaC.SCRIPTS_DIR, "juliac-buildscript.jl")) --scripts-dir $(JuliaC.SCRIPTS_DIR) --source $(abspath(recipe.file)) $(recipe.output_type)`
+    if is_trim_enabled(recipe)
+        cmd = `$cmd --trim=$(recipe.trim_mode)`
+    end
     if recipe.add_ccallables
         cmd = `$cmd --compile-ccallable`
     end
