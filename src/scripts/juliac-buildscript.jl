@@ -34,13 +34,16 @@ ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, u
 #   --use-loaded-libs            : Enable Libdl.dlopen override to reuse existing loads.
 #   --scripts-dir <path>         : Directory containing build helper scripts.
 #   --export-abi <path>          : Emit JSON ABI spec
-source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi = let
+#   --trim=<mode>                : One of: no | safe | unsafe | unsafe-warn. Trims the image.
+source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode = let
     source_path = ""
     output_type = ""
     add_ccallables = false
     use_loaded_libs = false
     scripts_dir = abspath(dirname(PROGRAM_FILE))
     export_abi = nothing
+    # Julia versions that write the image at exit take `--trim` themselves
+    trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : 0x00
     it = Iterators.Stateful(ARGS)
     for arg in it
         if startswith(arg, "--source=")
@@ -63,10 +66,17 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
             use_loaded_libs = true
         elseif arg == "--export-abi"
             export_abi = popfirst!(it)
+        elseif startswith(arg, "--trim=")
+            mode = split(arg, "=", limit=2)[2]
+            trim_mode = mode == "no" ? Base.Compiler.TRIM_NO :
+                        mode == "safe" ? Base.Compiler.TRIM_SAFE :
+                        mode == "unsafe" ? Base.Compiler.TRIM_UNSAFE :
+                        mode == "unsafe-warn" ? Base.Compiler.TRIM_UNSAFE_WARN :
+                        error("Invalid --trim mode: $mode")
         end
     end
     source_path == "" && error("Missing required --source <path>")
-    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi)
+    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode)
 end
 
 # Load user code
@@ -163,7 +173,7 @@ if !HAS_IMAGE_EMISSION_API
     Core.Compiler._verify_trim_world_age[] = verify_world
 end
 
-if Base.JLOptions().trim != 0
+if trim_mode != 0
     include(joinpath(scripts_dir, "juliac-trim-base.jl"))
     include(joinpath(scripts_dir, "juliac-trim-stdlib.jl"))
 end
@@ -203,7 +213,7 @@ end
 
 # rebinding `invokelatest` invalidates the frontend's entrypoints, so keep
 # this last to avoid re-inferring JuliaLowering
-if Base.JLOptions().trim != 0
+if trim_mode != 0
     @eval Base begin
         invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
         const invokelatest = invokelatest_trimmed
@@ -212,9 +222,8 @@ end
 
 function verify_trim(code, verify_world::UInt)
     Compiler = Base.Compiler
-    trim = Base.JLOptions().trim
-    trim in (Compiler.TRIM_SAFE, Compiler.TRIM_UNSAFE_WARN) || return nothing
-    onlywarn = trim == Compiler.TRIM_UNSAFE_WARN
+    trim_mode in (Compiler.TRIM_SAFE, Compiler.TRIM_UNSAFE_WARN) || return nothing
+    onlywarn = trim_mode == Compiler.TRIM_UNSAFE_WARN
     try
         Core._call_in_world(verify_world, Compiler.TrimVerifier.verify_typeinf_trim,
                             stderr, code.codeinfos, onlywarn)
@@ -243,7 +252,7 @@ function write_compiler_output(verify_world::UInt)
     path(p::Ptr{UInt8}) = p == C_NULL ? nothing : unsafe_string(p)
 
     Compiler.wait_for_other_tasks()
-    trim = opts.trim != 0
+    trim = trim_mode != 0
     compile_all = opts.compile_enabled == Base.JL_OPTIONS_COMPILE_ALL
     code = Compiler.collect_and_infer_code(inference_worlds(trim); trim, compile_all)
 
