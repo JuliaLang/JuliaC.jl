@@ -254,6 +254,16 @@ function compile_products(recipe::ImageRecipe)
     if recipe.export_abi !== nothing
         cmd = `$cmd --export-abi $(recipe.export_abi)`
     end
+    for (mode, spec) in recipe.links
+        cmd = `$cmd --link $mode:$spec`
+    end
+    if links_natively(recipe)
+        recipe.link_inputs_path = joinpath(mktempdir(), "link-inputs.toml")
+        cmd = `$cmd --link-inputs $(recipe.link_inputs_path)`
+    end
+    if recipe.export_foreign_symbols !== nothing
+        cmd = `$cmd --export-foreign-symbols $(abspath(recipe.export_foreign_symbols))`
+    end
 
     # Threading
     cmd = addenv(cmd, env_overrides...)

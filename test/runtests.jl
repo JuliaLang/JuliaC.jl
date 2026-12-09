@@ -12,6 +12,7 @@ const TEST_LIB_SRC = joinpath(TEST_LIB_PROJ, "src", "libtest.jl")
 include("utils.jl")
 
 include("library_files.jl")
+include("foreign_symbols.jl")
 include("cpu_target.jl")
 include("programatic.jl")
 include("cli.jl")

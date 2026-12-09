@@ -33,6 +33,12 @@ Base.@kwdef mutable struct ImageRecipe
     cflags::Vector{String} = String[]
     extra_objects::Vector{String} = String[]
     export_abi::Union{String, Nothing} = nothing
+    # How the libraries of foreign symbols are linked: pairs of a mode (`static`, `dynamic` or
+    # `lazy`) and a library spec, or `all` for all other libraries (see `--link`)
+    links::Vector{Pair{String,String}} = Pair{String,String}[]
+    export_foreign_symbols::Union{String, Nothing} = nothing
+    # The files of the libraries linked natively, written by the compile step
+    link_inputs_path::Union{String, Nothing} = nothing
     # Julia CLI option overrides applied via jl_parse_opts in a constructor before jl_init.
     # Keys and values use Julia CLI syntax (e.g. "handle-signals" => "no", "threads" => "1").
     # Auto-populated with safe defaults for --output-lib.
@@ -55,6 +61,10 @@ Base.@kwdef mutable struct LinkRecipe
     outname::String = ""
     rpath::String = RPATH_JULIA
     ld_flags::Vector{String} = String[]
+    # Directories to search for the libraries linked natively (as for `-L<dir>`)
+    library_dirs::Vector{String} = String[]
+    # Library files linked natively that the bundle copies into its library directory
+    bundled_libraries::Vector{String} = String[]
 end
 
 Base.@kwdef mutable struct BundleRecipe
@@ -112,6 +122,14 @@ function _print_usage(io::IO=stdout)
     println(io, "  --compile-ccallable         Export ccallable entrypoints")
     println(io, "  --jl-option <key=value>     Set a Julia option using CLI syntax (supported: handle-signals=[yes/no], threads=[N])")
     println(io, "  --export-abi <file>         Emit type / function information for the ABI (in JSON format)")
+    println(io, "  -l<spec>                    Link a library dynamically (as `--link dynamic:<spec>`). <spec>")
+    println(io, "                              is a name as for the C linker (`-lfoo` is libfoo.so, libfoo.dylib")
+    println(io, "                              or foo.dll), or `Pkg.lib` for the library bound to `lib` in `Pkg`")
+    println(io, "  --link <mode>:<spec>,...    Link libraries `static` (from their archive), `dynamic`, or")
+    println(io, "                              `lazy` (loaded when first called, the default). The spec `all`")
+    println(io, "                              gives all other libraries")
+    println(io, "  -L<dir>                     Search <dir> for the libraries linked static or dynamic")
+    println(io, "  --export-foreign-symbols <file> Emit the foreign symbols of the image (in JSON format)")
     println(io, "  --experimental              Forwarded to Julia (needed for --trim)")
     println(io, "  --verbose                   Print commands and timings")
     println(io, "  --quiet                     Suppress build output unless a step fails")
@@ -171,6 +189,37 @@ function _parse_cli_args(args::Vector{String})
         elseif arg == "--export-abi"
             i == length(args) && error("--export-abi requires an argument")
             image_recipe.export_abi = args[i+1]
+            i += 1
+        elseif startswith(arg, "-l") || startswith(arg, "-L")
+            if length(arg) > 2
+                value = arg[3:end]
+            else
+                i == length(args) && error("$arg requires an argument")
+                value = args[i+1]
+                i += 1
+            end
+            if startswith(arg, "-l")
+                push!(image_recipe.links, "dynamic" => value)
+            else
+                push!(link_recipe.library_dirs, value)
+            end
+        elseif arg == "--link" || startswith(arg, "--link=")
+            if occursin('=', arg)
+                value = split(arg, '='; limit=2)[2]
+            else
+                i == length(args) && error("--link requires an argument")
+                value = args[i+1]
+                i += 1
+            end
+            for link in split(value, ','; keepempty=false)
+                mode, spec = occursin(':', link) ? split(link, ':'; limit=2) : ("", link)
+                mode in ("static", "dynamic", "lazy") && !isempty(spec) ||
+                    error("--link expects `static:<spec>`, `dynamic:<spec>` or `lazy:<spec>`, got: $link")
+                push!(image_recipe.links, String(mode) => String(spec))
+            end
+        elseif arg == "--export-foreign-symbols"
+            i == length(args) && error("--export-foreign-symbols requires an argument")
+            image_recipe.export_foreign_symbols = args[i+1]
             i += 1
         elseif startswith(arg, "--project")
             if occursin('=', arg)

@@ -78,6 +78,11 @@ function bundle_products(recipe::BundleRecipe)
         recipe.link_recipe.outname = dest
     end
 
+    # Libraries linked natively from outside Julia and its artifacts
+    for file in recipe.link_recipe.bundled_libraries
+        bundle_native_library(file, joinpath(recipe.output_dir, libdir))
+    end
+
     # Perform library removal operations
     remove_unnecessary_libraries(recipe)
 
@@ -102,6 +107,23 @@ function bundle_products(recipe::BundleRecipe)
 
     # Don't leak a value here: `@main` treats a returned `Bool` (`Bool <: Integer`)
     # as a process exit code, so `quiet || ...` returning `true` would exit 1.
+    return nothing
+end
+
+# Copy the library `file` into `dest_dir`, with the links next to it that point to the same
+# file (one of them may be the name it is needed by)
+function bundle_native_library(file::String, dest_dir::String)
+    mkpath(dest_dir)
+    real = realpath(file)
+    cp(real, joinpath(dest_dir, basename(real)); force=true)
+    dir = dirname(file)
+    for name in readdir(dir)
+        path = joinpath(dir, name)
+        (name != basename(real) && islink(path) && realpath(path) == real) || continue
+        dest = joinpath(dest_dir, name)
+        ispath(dest) && rm(dest)
+        symlink(basename(real), dest)
+    end
     return nothing
 end
 

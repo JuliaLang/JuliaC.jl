@@ -4,6 +4,7 @@
 
 const HAS_DEINIT_API = isdefined(Base, :__init_build)
 const HAS_IMAGE_EMISSION_API = isdefined(Base.Compiler, :write_image)
+const HAS_FOREIGN_LINK_API = isdefined(Base.Compiler, :foreign_symbol_refs)
 
 # Initialize some things not usually initialized when output is requested
 if !HAS_DEINIT_API
@@ -35,7 +36,11 @@ ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, u
 #   --scripts-dir <path>         : Directory containing build helper scripts.
 #   --export-abi <path>          : Emit JSON ABI spec
 #   --trim=<mode>                : One of: no | safe | unsafe | unsafe-warn. Trims the image.
-source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode = let
+#   --link <mode>:<spec>         : Link <spec> as static | dynamic | lazy (repeatable).
+#   --link-inputs <path>         : Emit TOML list of natively linked libraries
+#   --export-foreign-symbols <path> : Emit JSON list of foreign symbols
+source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode,
+        links, link_inputs, export_foreign_symbols = let
     source_path = ""
     output_type = ""
     add_ccallables = false
@@ -44,6 +49,9 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
     export_abi = nothing
     # Julia versions that write the image at exit take `--trim` themselves
     trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : 0x00
+    links = Pair{String,String}[]
+    link_inputs = nothing
+    export_foreign_symbols = nothing
     it = Iterators.Stateful(ARGS)
     for arg in it
         if startswith(arg, "--source=")
@@ -73,10 +81,21 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
                         mode == "unsafe" ? Base.Compiler.TRIM_UNSAFE :
                         mode == "unsafe-warn" ? Base.Compiler.TRIM_UNSAFE_WARN :
                         error("Invalid --trim mode: $mode")
+        elseif arg == "--link"
+            mode, spec = split(popfirst!(it), ':'; limit=2)
+            push!(links, String(mode) => String(spec))
+        elseif arg == "--link-inputs"
+            link_inputs = popfirst!(it)
+        elseif arg == "--export-foreign-symbols"
+            export_foreign_symbols = popfirst!(it)
         end
     end
     source_path == "" && error("Missing required --source <path>")
-    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode)
+    if !HAS_FOREIGN_LINK_API && (!isempty(links) || export_foreign_symbols !== nothing)
+        error("native linking and --export-foreign-symbols need a Julia with `Compiler.foreign_symbol_refs`")
+    end
+    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode,
+     links, link_inputs, export_foreign_symbols)
 end
 
 # Load user code
@@ -173,6 +192,10 @@ if !HAS_IMAGE_EMISSION_API
     Core.Compiler._verify_trim_world_age[] = verify_world
 end
 
+if HAS_FOREIGN_LINK_API
+    include(joinpath(scripts_dir, "juliac-foreign-symbols.jl"))
+end
+
 if trim_mode != 0
     include(joinpath(scripts_dir, "juliac-trim-base.jl"))
     include(joinpath(scripts_dir, "juliac-trim-stdlib.jl"))
@@ -261,7 +284,29 @@ function write_compiler_output(verify_world::UInt)
 
     # a heap with its IR stripped drops the roots of methods
     strip_ir = opts.strip_ir != 0
-    native = Compiler.create_native(code; use_method_roots = !strip_ir) # JuliaC always writes native code
+    use_method_roots = !strip_ir
+    # JuliaC always writes native code
+    native = if HAS_FOREIGN_LINK_API
+        # the references whose symbol and library are constants; the others are looked up
+        # at runtime
+        refs = Any[]
+        for ref in Compiler.foreign_symbol_refs(code)
+            sym = Compiler.resolve_foreign_symbol(code, ref)
+            sym === nothing || push!(refs, (; ref, ref.ci, sym.kind, sym.symbol, sym.library))
+        end
+        policy = foreign_link_policy(refs, links)
+        if export_foreign_symbols !== nothing
+            open(io -> write_foreign_symbols(io, refs, policy), export_foreign_symbols, "w")
+        end
+        if link_inputs !== nothing
+            open(io -> write_link_inputs(io, policy), link_inputs, "w")
+        end
+        link_policy = Pair{Compiler.ForeignSymbolRef,Compiler.LinkPolicy}[
+            ref.ref => Compiler.LinkPolicy(mode) for (ref, mode) in native_links(refs, policy)]
+        Compiler.create_native(code; use_method_roots, link_policy)
+    else
+        Compiler.create_native(code; use_method_roots)
+    end
 
     # Undo changes to Base's heap due to `__init__` etc.
     Base.__uninit_build()

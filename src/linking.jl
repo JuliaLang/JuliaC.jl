@@ -34,6 +34,81 @@ function get_rpath(recipe::LinkRecipe)
             "-Wl,-rpath," * base * joinpath(rpath, "julia")]
 end
 
+links_natively(recipe::ImageRecipe) = any(link -> link.first != "lazy", recipe.links)
+
+# The directory and file name of a library linked dynamic (see `write_link_inputs`), or
+# `nothing` for the linker to find it by name
+function native_library_dir_name(lib::Dict{String,Any}, library_dirs::Vector{String})
+    root = get(lib, "root", nothing)
+    path = get(lib, "path", "")
+    if root == "julia"
+        # where `BundledLazyLibraryPath` finds it
+        shlibdir = isdefined(Base.Libc.Libdl, :private_shlibdir) ?
+            Base.Libc.Libdl.private_shlibdir() : JuliaConfig.private_libDir()
+        return dirname(joinpath(shlibdir, path)), basename(path)
+    end
+    if root == "artifact"
+        dir = joinpath(Pkg.Artifacts.artifact_path(Base.SHA1(lib["artifact"])), dirname(path))
+        return dir, basename(path)
+    end
+    isabspath(path) && return dirname(path), basename(path)
+    # a name, searched for in the library directories
+    dlext = Base.BinaryPlatforms.platform_dlext()
+    names = unique!(filter!(!isempty, [path, path * "." * dlext, "lib" * lib["name"] * "." * dlext]))
+    for dir in library_dirs, name in names
+        isfile(joinpath(dir, name)) && return abspath(dir), name
+    end
+    return nothing
+end
+
+# The linker arguments, rpaths and files to bundle of the libraries the image links natively
+function native_link_inputs(recipe::LinkRecipe)
+    image_recipe = recipe.image_recipe
+    args, rpaths, bundled = String[], String[], String[]
+    inputs = image_recipe.link_inputs_path
+    (links_natively(image_recipe) && inputs !== nothing) || return args, rpaths, bundled
+    append!(args, ["-L" * dir for dir in recipe.library_dirs])
+    # A bundle finds its libraries relative to the binary, in the layout of `bundle_products`
+    relative = recipe.rpath != RPATH_JULIA && !Sys.iswindows()
+    origin = Sys.isapple() ? "@loader_path" : "\$ORIGIN"
+    archives, system_deps = String[], String[]
+    for lib in get(TOML.parsefile(inputs), "library", Any[])
+        if lib["linkage"] == "static"
+            push!(archives, lib["archive"])
+            append!(system_deps, get(lib, "system_deps", String[]))
+            continue
+        end
+        located = native_library_dir_name(lib, recipe.library_dirs)
+        if located === nothing || Sys.iswindows()
+            push!(args, "-l" * lib["name"])
+            continue
+        end
+        dir, name = located
+        file = joinpath(dir, name)
+        isfile(file) || error("the library $(lib["name"]) linked dynamic is not at $file")
+        # With `-l:`, the library is needed by its file name rather than by its path
+        Sys.islinux() ? append!(args, ["-L" * dir, "-l:" * name]) : push!(args, file)
+        root = get(lib, "root", nothing)
+        if root == "julia"
+            # Julia's private library directory is on the rpath already
+        elseif root == "artifact"
+            push!(rpaths, relative ?
+                  join(filter!(!isempty, [origin, "..", "share", "julia", "artifacts", lib["artifact"],
+                                          dirname(lib["path"])]), "/") :
+                  dir)
+        elseif relative
+            push!(bundled, file)
+        else
+            push!(rpaths, dir)
+        end
+    end
+    # Archives first (resolved from the inputs to their right), in a group so that they may
+    # refer to each other, then the system libraries they need
+    archive_args = length(archives) > 1 && Sys.islinux() ?
+        ["-Wl,--start-group"; archives; "-Wl,--end-group"] : archives
+    return [archive_args; args; ["-l" * dep for dep in unique!(system_deps)]], unique!(rpaths), bundled
+end
+
 function get_compiler_cmd(; cplusplus::Bool=false)
     # Parsed like `CC`: quote a compiler path containing spaces or backslashes,
     # e.g. `JULIA_CC="'/path/to some/cc' --flag"`.
@@ -115,6 +190,8 @@ function link_products(recipe::LinkRecipe)
         end
     end
     rpath_flags = get_rpath(recipe)
+    native_args, native_rpaths, recipe.bundled_libraries = native_link_inputs(recipe)
+    append!(rpath_flags, ["-Wl,-rpath," * dir for dir in native_rpaths])
     julia_libs = Base.isdebugbuild() ? ["-ljulia-debug", "-ljulia-internal-debug"] : ["-ljulia", "-ljulia-internal"]
     compiler_cmd = get_compiler_cmd()
     allflags = JuliaConfig.allflags(; framework=false, rpath=false)
@@ -131,7 +208,9 @@ function link_products(recipe::LinkRecipe)
             cmd2 = `$cmd2 -shared`
         end
         # Link in the whole archive and user-provided objects, then undo WHOLE_ARCHIVE
-        cmd2 = `$cmd2 -Wl,$(Base.Linking.WHOLE_ARCHIVE) $(image_recipe.img_path) $(image_recipe.extra_objects) -Wl,$(Base.Linking.NO_WHOLE_ARCHIVE) $(julia_libs)`
+        cmd2 = `$cmd2 -Wl,$(Base.Linking.WHOLE_ARCHIVE) $(image_recipe.img_path) $(image_recipe.extra_objects) -Wl,$(Base.Linking.NO_WHOLE_ARCHIVE)`
+        # Libraries that the image links natively
+        cmd2 = `$cmd2 $(native_args) $(julia_libs)`
         if Sys.ARCH === :i686
             # On 32-bit x86, Julia's 64-bit atomics require libatomic
             cmd2 = `$cmd2 -latomic`

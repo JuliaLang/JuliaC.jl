@@ -207,6 +207,165 @@ end
     @test ret_ptr_ptr["pointee_type_id"] == ret_ptr["id"]
 end
 
+@testset "Native linking with -l" begin
+    if !isdefined(Base.Compiler, :foreign_symbol_refs) || !Sys.islinux()
+        @test_skip false
+    else
+        dir = mktempdir()
+        libdir = mkpath(joinpath(dir, "libs"))
+        cc = JuliaC.get_compiler_cmd()
+        write(joinpath(dir, "add.c"), "int native_add(int a, int b) { return a + b; }\n")
+        write(joinpath(dir, "sub.c"), "int native_sub(int a, int b) { return a - b; }\n")
+        run(`$cc -shared -fPIC -o $(joinpath(libdir, "libnativeadd.so")) $(joinpath(dir, "add.c"))`)
+        # needed by its SONAME, which is a link next to the file
+        run(`$cc -shared -fPIC -Wl,-soname,libnativesub.so.1 -o $(joinpath(libdir, "libnativesub.so.1.0")) $(joinpath(dir, "sub.c"))`)
+        symlink("libnativesub.so.1.0", joinpath(libdir, "libnativesub.so.1"))
+        symlink("libnativesub.so.1", joinpath(libdir, "libnativesub.so"))
+        # a JLL with a dynamic and a static library for its product
+        write(joinpath(dir, "mul.c"), "int native_mul(int a, int b) { return a * b; }\n")
+        mul_hash = JuliaC.Pkg.Artifacts.create_artifact() do art
+            mkpath(joinpath(art, "lib"))
+            run(`$cc -shared -fPIC -Wl,-soname,libnativemul.so -o $(joinpath(art, "lib", "libnativemul.so")) $(joinpath(dir, "mul.c"))`)
+            run(`$cc -c -fPIC -o $(joinpath(dir, "mul.o")) $(joinpath(dir, "mul.c"))`)
+            run(`ar rcs $(joinpath(art, "lib", "libnativemul.a")) $(joinpath(dir, "mul.o"))`)
+        end
+        jlldir = mkpath(joinpath(dir, "NativeMul_jll", "src"))
+        write(joinpath(dir, "NativeMul_jll", "Project.toml"), """
+            name = "NativeMul_jll"
+            uuid = "7c0b9d84-3f5e-4b52-a1f8-0e6a2d9c4b21"
+            [deps]
+            LazyJLLWrappers = "21706172-204c-4d4f-5420-656854206f44"
+            """)
+        write(joinpath(dir, "NativeMul_jll", "JLL.toml"), """
+            name = "NativeMul"
+            format_version = "1.0"
+
+            [[builds]]
+            name = "NativeMul"
+            platform = "$(Base.BinaryPlatforms.triplet(Base.BinaryPlatforms.HostPlatform()))"
+            [builds.artifact]
+            treehash = "sha1:$(mul_hash)"
+            [[builds.products]]
+            name = "libnativemul"
+            type = "library"
+            linkage = "dynamic"
+            soname = "libnativemul.so"
+            path = "lib/libnativemul.so"
+            [[builds.products]]
+            name = "libnativemul"
+            type = "library"
+            linkage = "static"
+            path = "lib/libnativemul.a"
+            system_deps = ["m"]
+            """)
+        write(joinpath(jlldir, "NativeMul_jll.jl"), """
+            module NativeMul_jll
+            using Base.Libc.Libdl: LazyLibrary, LazyLibraryPath
+            using LazyJLLWrappers: LazyArtifactDir
+            const libnativemul = LazyLibrary(LazyLibraryPath(
+                LazyArtifactDir(Base.SHA1("$(mul_hash)")), "lib", "libnativemul.so"))
+            end
+            """)
+        # a package that binds a library
+        pkgdir = mkpath(joinpath(dir, "NativeAddLib", "src"))
+        write(joinpath(dir, "NativeAddLib", "Project.toml"), """
+            name = "NativeAddLib"
+            uuid = "5a1e0b3c-6c1e-4f0e-9d0b-2b8f3c7d9e11"
+            """)
+        write(joinpath(pkgdir, "NativeAddLib.jl"), """
+            module NativeAddLib
+            const libnativeadd = Base.Libc.Libdl.LazyLibrary($(repr(joinpath(libdir, "libnativeadd.so"))))
+            native_add(a, b) = ccall((:native_add, libnativeadd), Cint, (Cint, Cint), a, b)
+            end
+            """)
+        appdir = mkpath(joinpath(dir, "App"))
+        write(joinpath(appdir, "Project.toml"), """
+            [deps]
+            NativeAddLib = "5a1e0b3c-6c1e-4f0e-9d0b-2b8f3c7d9e11"
+            NativeMul_jll = "7c0b9d84-3f5e-4b52-a1f8-0e6a2d9c4b21"
+
+            [sources]
+            NativeAddLib = {path = "../NativeAddLib"}
+            NativeMul_jll = {path = "../NativeMul_jll"}
+            """)
+        src = joinpath(appdir, "app.jl")
+        write(src, """
+            using NativeAddLib
+            function (@main)(args::Vector{String})
+                x = NativeAddLib.native_add(40, 2)
+                y = ccall((:native_sub, "libnativesub"), Cint, (Cint, Cint), 3, 2)
+                z = ccall(:abs, Cint, (Cint,), -1)
+                println(Core.stdout, x + y + z)
+                return 0
+            end
+            """)
+        mulsrc = joinpath(appdir, "mulapp.jl")
+        write(mulsrc, """
+            using NativeMul_jll
+            function (@main)(args::Vector{String})
+                println(Core.stdout, ccall((:native_mul, NativeMul_jll.libnativemul), Cint, (Cint, Cint), 6, 7))
+                return 0
+            end
+            """)
+        report = joinpath(dir, "foreign.json")
+        outdir = mkpath(joinpath(dir, "out"))
+        juliac(args...; src=src) = run_juliac_cli(String["--trim=safe", "--quiet", "--project", appdir,
+                                                         "--export-foreign-symbols", report, args..., src];
+                                                  dir=outdir)
+        links(syms) = Dict(s["symbol"] => s["link"] for s in syms
+                           if s["symbol"] in ("native_add", "native_sub", "abs"))
+        needed(bin) = [m[1] for m in eachmatch(r"\(NEEDED\).*\[(.*)\]", read(`readelf -d $bin`, String))]
+
+        # by package binding and by short name, with rpaths to the library files
+        exe = joinpath(outdir, "app")
+        juliac("--output-exe", "app", "-lNativeAddLib.libnativeadd", "-lnativesub", "-L", libdir)
+        syms = JSON.parse(read(report, String))
+        @test links(syms) == Dict("native_add" => "dynamic", "native_sub" => "dynamic", "abs" => "lazy")
+        add = only(filter(s -> s["symbol"] == "native_add", syms))
+        @test add["filename"] == "libnativeadd.so"
+        @test add["location"] == Dict("root" => "path", "path" => joinpath(libdir, "libnativeadd.so"))
+        @test "libnativeadd.so" in needed(exe) && "libnativesub.so.1" in needed(exe)
+        @test occursin(libdir, read(`readelf -d $exe`, String))
+        @test readchomp(`$exe`) == "44"
+
+        # everything dynamic, bundled with the files of the libraries
+        bundle = joinpath(dir, "bundle")
+        juliac("--output-exe", "app", "--bundle", bundle, "--link", "dynamic:all", "-L", libdir)
+        syms = JSON.parse(read(report, String))
+        @test links(syms) == Dict("native_add" => "dynamic", "native_sub" => "dynamic", "abs" => "dynamic")
+        # the runtime's own functions are always looked up, so they are not reported
+        @test !any(s -> startswith(s["symbol"], "jl_") || startswith(s["symbol"], "ijl_"), syms)
+        bundled_exe = joinpath(bundle, "bin", "app")
+        @test isfile(joinpath(bundle, "lib", "libnativeadd.so"))
+        @test isfile(joinpath(bundle, "lib", "libnativesub.so.1"))
+        @test !occursin(libdir, read(`readelf -d $bundled_exe`, String))
+        @test readchomp(`$bundled_exe`) == "44"
+
+        # a library loaded lazily despite `all`
+        juliac("--output-exe", "app", "--link", "dynamic:all,lazy:nativesub", "-L", libdir)
+        @test links(JSON.parse(read(report, String)))["native_sub"] == "lazy"
+        @test !("libnativesub.so.1" in needed(exe))
+
+        # the static library of a JLL product, found from its dynamic library or given by package
+        for spec in ("nativemul", "NativeMul_jll.libnativemul")
+            juliac("--output-exe", "app", "--link=static:$spec"; src=mulsrc)
+            mul = only(filter(s -> s["symbol"] == "native_mul", JSON.parse(read(report, String))))
+            @test mul["link"] == "static"
+            @test mul["location"]["artifact"] == string(mul_hash)
+            @test !("libnativemul.so" in needed(exe))
+            @test readchomp(`$exe`) == "42"
+        end
+        # a static library needs a JLL record
+        @test_throws Exception juliac("--output-exe", "app", "--link", "static:nativesub", "-L", libdir)
+
+        # a library that the image does not call
+        @test_throws Exception juliac("--output-exe", "app", "-lnotcalled")
+        @test_throws Exception juliac("--output-exe", "app", "-lNativeAddLib.nothere")
+        # one library in two modes
+        @test_throws Exception juliac("--output-exe", "app", "--link", "static:nativesub,lazy:nativesub")
+    end
+end
+
 @testset "CLI library privatize end-to-end" begin
     outdir = mktempdir()
     libout = joinpath(outdir, "libpriv")
@@ -247,6 +406,7 @@ end
     img, link, bun = JuliaC._parse_cli_args(args)
     @test img.output_type == "--output-exe"
     @test img.project == TEST_PROJ
+    @test isempty(img.links)
     @test img.trim_mode == "safe"
     @test link.outname == "app"
     @test bun.output_dir == abspath(dirname(link.outname))
@@ -269,6 +429,20 @@ end
     @test img2.add_ccallables
     @test "--experimental" in img2.julia_args
     @test img2.trim_mode == "safe"
+
+    # -l and -L, attached or separate
+    img3, link3, _ = JuliaC._parse_cli_args(String["--output-exe", "app", TEST_SRC,
+        "-lfoo", "-l", "bar", "-L/opt/lib", "-L", "/usr/local/lib",
+        "--export-foreign-symbols", "syms.json", "--link", "lazy:Foo_jll.libfoo,static:all",
+        "--link=dynamic:baz"])
+    @test img3.links == ["dynamic" => "foo", "dynamic" => "bar", "lazy" => "Foo_jll.libfoo",
+                         "static" => "all", "dynamic" => "baz"]
+    @test_throws ErrorException JuliaC._parse_cli_args(String["--output-exe", "app", TEST_SRC,
+                                                              "--link", "native:foo"])
+    @test_throws ErrorException JuliaC._parse_cli_args(String["--output-exe", "app", TEST_SRC,
+                                                              "--link", "foo"])
+    @test link3.library_dirs == ["/opt/lib", "/usr/local/lib"]
+    @test img3.export_foreign_symbols == "syms.json"
     @test link2.outname == joinpath(outdir, "mylib")
     @test bun2.output_dir == outdir
     @test link2.rpath == JuliaC.RPATH_BUNDLE  # Should use @bundle when bundling
