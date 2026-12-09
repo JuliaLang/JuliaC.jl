@@ -259,14 +259,15 @@ function write_compiler_output(verify_world::UInt)
     # Check that the code can be trimmed, in the world from before the overrides above
     verify_trim(code, verify_world)
 
-    native = Compiler.create_native(code; strip_ir = opts.strip_ir != 0) # JuliaC always writes native code
+    # a heap with its IR stripped drops the roots of methods
+    strip_ir = opts.strip_ir != 0
+    native = Compiler.create_native(code; use_method_roots = !strip_ir) # JuliaC always writes native code
 
     # Undo changes to Base's heap due to `__init__` etc.
     Base.__uninit_build()
 
     # Emit a combined (no split .ji) image
-    heap = Compiler.serialize_heap(code, native;
-                                   strip_ir = opts.strip_ir != 0,
+    heap = Compiler.serialize_heap(code, native; trim, strip_ir,
                                    strip_metadata = opts.strip_metadata != 0)
     Compiler.write_image(heap, native; o = path(opts.outputo), bc = path(opts.outputbc))
     return nothing
