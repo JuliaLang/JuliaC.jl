@@ -355,6 +355,8 @@ end
             @test !("libnativemul.so" in needed(exe))
             @test readchomp(`$exe`) == "42"
         end
+        # a trimmed image cannot compute the path of an artifact, so it cannot load it lazily
+        @test_throws Exception juliac("--output-exe", "app"; src=mulsrc)
         # a static library needs a JLL record
         @test_throws Exception juliac("--output-exe", "app", "--link", "static:nativesub", "-L", libdir)
 

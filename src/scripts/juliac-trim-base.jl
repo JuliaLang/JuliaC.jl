@@ -244,6 +244,13 @@ end
         "` is not supported under --trim; it must be a `Libdl.LazyLibraryCallback`"
     )
 
+    # The library paths and `LazyLibraryPath` pieces that a trimmed image can compute. JuliaC
+    # also checks the libraries loaded lazily against these when it builds the image.
+    const _TrimPathPiece = Union{String, SubString{String}, PrivateShlibdirGetter}
+    _trim_piece_string(p::String) = p
+    _trim_piece_string(p::SubString{String}) = String(p)
+    _trim_piece_string(p::PrivateShlibdirGetter) = string(p)
+
     @noinline _throw_unsupported_path_piece(@nospecialize(p)) = error(
         "LazyLibraryPath path segment of type `", typeof(p).name.name,
         "` is not supported under --trim; pieces must be String, ",
@@ -251,13 +258,30 @@ end
     )
 
     if isdefined(@__MODULE__, :_lazy_library_path_string)
-        @noinline _lazy_library_path_string(@nospecialize(path)) =
-            path isa String              ? path :
-            path isa LazyLibraryPath     ? string(path) :
-            path isa LazyLibraryCallback ? path()::String :
-            error("LazyLibrary path of type `", typeof(path).name.name,
-                  "` is not supported under --trim; it must be a String, a LazyLibraryPath, ",
-                  "or a LazyLibraryCallback that returns the path")
+        const _TrimPath = Union{String, LazyLibraryPath, LazyLibraryCallback}
+
+        @noinline function _lazy_library_path_string(@nospecialize(path))
+            path isa _TrimPath || error(
+                "LazyLibrary path of type `", typeof(path).name.name,
+                "` is not supported under --trim; it must be a String, a LazyLibraryPath, ",
+                "or a LazyLibraryCallback that returns the path")
+            # a direct call of the callback, which `--trim` compiles
+            return path isa String ? path :
+                   path isa LazyLibraryPath ? string(path) :
+                   (path::LazyLibraryCallback)()::String
+        end
+
+        # Why a trimmed image cannot compute the library path `path`, or `nothing` if it can
+        function _trim_path_unsupported(@nospecialize(path))
+            path isa _TrimPath ||
+                return "its library path of type `$(nameof(typeof(path)))` is not supported"
+            path isa LazyLibraryPath || return nothing
+            for p in path.pieces
+                p isa _TrimPathPiece ||
+                    return "its library path has a piece of type `$(nameof(typeof(p)))`, which is not supported"
+            end
+            return nothing
+        end
     end
 
     function Base.string(llp::LazyLibraryPath)
@@ -265,10 +289,8 @@ end
         parts = Vector{String}(undef, n)
         for i in 1:n
             p = getfield(llp.pieces, i)
-            parts[i] = p isa String                ? p :
-                       p isa SubString{String}     ? String(p) :
-                       p isa PrivateShlibdirGetter ? string(p) :
-                       _throw_unsupported_path_piece(p)
+            p isa _TrimPathPiece || _throw_unsupported_path_piece(p)
+            parts[i] = _trim_piece_string(p)
         end
         return joinpath(parts)
     end

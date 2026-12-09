@@ -294,7 +294,7 @@ function write_compiler_output(verify_world::UInt)
             sym = Compiler.resolve_foreign_symbol(code, ref)
             sym === nothing || push!(refs, (; ref, ref.ci, sym.kind, sym.symbol, sym.library))
         end
-        policy = foreign_link_policy(refs, links)
+        policy = foreign_link_policy(refs, links; trim)
         if export_foreign_symbols !== nothing
             open(io -> write_foreign_symbols(io, refs, policy), export_foreign_symbols, "w")
         end

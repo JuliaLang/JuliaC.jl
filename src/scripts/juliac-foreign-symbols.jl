@@ -78,8 +78,9 @@ linkable(@nospecialize(lib)) = lib === nothing || library_filename(lib) !== noth
 const LINK_MODES = ("static", "dynamic", "lazy")
 
 # How each library of `refs` is linked, from `links` (pairs of a mode of `LINK_MODES` and a
-# spec, or `"all"` for the libraries not given otherwise)
-function foreign_link_policy(refs, links::Vector{Pair{String,String}})
+# spec, or `"all"` for the libraries not given otherwise). With `trim`, each library loaded
+# lazily must have a path that the trimmed image can compute.
+function foreign_link_policy(refs, links::Vector{Pair{String,String}}; trim::Bool)
     libs = libraries_of(refs)
     default = "lazy"
     policy = LibraryLink[]
@@ -108,7 +109,24 @@ function foreign_link_policy(refs, links::Vector{Pair{String,String}})
                                "the file of its library is not known until it is opened")
         end
     end
+    trim && check_lazy_libraries(refs, policy)
     return policy
+end
+
+# Under `--trim`, the image computes the path of a library loaded lazily with the overrides of
+# `juliac-trim-base.jl`, so a path that they do not support would fail when it is opened
+function check_lazy_libraries(refs, policy::Vector{LibraryLink})
+    Libdl = Base.Libc.Libdl
+    isdefined(Libdl, :_trim_path_unsupported) || return nothing
+    for link in policy
+        link.mode == "lazy" && link.library isa Libdl.LazyLibrary || continue
+        reason = Libdl._trim_path_unsupported(getfield(link.library, :path))
+        reason === nothing && continue
+        foreign_link_error("$(describe(first_reference(refs, link.library))) cannot be loaded " *
+                           "lazily under --trim: $reason. Link its library natively instead " *
+                           "(`--link dynamic:<spec>` or `--link static:<spec>`).")
+    end
+    return nothing
 end
 
 link_mode(@nospecialize(lib), policy::Vector{LibraryLink}) =
