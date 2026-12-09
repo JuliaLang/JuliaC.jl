@@ -263,8 +263,8 @@ function write_compiler_output(verify_world::UInt)
     strip_ir = opts.strip_ir != 0
     native = Compiler.create_native(code; use_method_roots = !strip_ir) # JuliaC always writes native code
 
-    # Undo changes to Base's heap due to `__init__` etc.
-    Base.__uninit_build()
+    # Run the `atexit` hooks + undo changes to Base's heap due to `__init__` etc.
+    Base.__finish_build()
 
     # Emit a combined (no split .ji) image
     heap = Compiler.serialize_heap(code, native; trim, strip_ir,
