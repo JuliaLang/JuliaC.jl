@@ -98,6 +98,8 @@ function _print_usage(io::IO=stdout)
     println(io, "  --output-o <path>           Output object archive (default for linking)")
     println(io, "  --output-bc <path>          Output LLVM bitcode archive")
     println(io, "  --project <path>            Project to instantiate/precompile")
+    println(io, "  --cpu-target <target>       CPU target or list of targets to compile for.")
+    println(io, "                              Overrides JULIA_CPU_TARGET.")
     println(io, "  --bundle <dir>              Bundle libjulia, stdlibs, and artifacts")
     println(io, "  --bundle-lazy-artifacts     Also bundle lazy artifacts (off by default)")
     println(io, "  --privatize[=<salt>]        Privatize bundled libjulia (Unix), optionally with an explicit salt")
@@ -181,6 +183,16 @@ function _parse_cli_args(args::Vector{String})
                 i += 1
             end
             image_recipe.project = proj
+        elseif arg == "--cpu-target" || startswith(arg, "--cpu-target=")
+            if occursin('=', arg)
+                target = String(split(arg, '='; limit=2)[2])
+            else
+                (i == length(args) || startswith(args[i+1], '-')) && error("--cpu-target requires an argument")
+                target = args[i+1]
+                i += 1
+            end
+            isempty(target) && error("--cpu-target requires an argument")
+            image_recipe.cpu_target = target
         elseif arg == "--bundle"
             bundle_specified = true
             if i < length(args) && (length(args[i+1]) == 0 || args[i+1][1] != '-')

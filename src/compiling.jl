@@ -201,7 +201,10 @@ function compile_products(recipe::ImageRecipe)
     # Always clear JULIA_LOAD_PATH to prevent parent environment leakage
     # (e.g. when JuliaC is invoked as a Pkg app, the shim sets JULIA_LOAD_PATH
     # to JuliaC's own project, which would break user project compilation — #106/#124).
-    env_overrides = Dict{String,Any}("JULIA_LOAD_PATH" => nothing)
+    # Pass the selected CPU target to every subprocess. An inherited
+    # `JULIA_CPU_TARGET` must not override `recipe.cpu_target`.
+    env_overrides = Dict{String,Any}("JULIA_LOAD_PATH" => nothing,
+                                     "JULIA_CPU_TARGET" => recipe.cpu_target)
 
     if is_trim_enabled(recipe)
         # Inject the HostCPUFeatures `freeze_cpu_target` preference directly into the
@@ -218,7 +221,7 @@ function compile_products(recipe::ImageRecipe)
 
     jit_target = recipe.cpu_target === nothing ? nothing : first_cpu_target(recipe.cpu_target)
     inst_cmd = addenv(`$(build_julia_cmd(cpu_target=jit_target)) --project=$project_arg -e "using Pkg; Pkg.instantiate(); Pkg.precompile()"`,
-                      env_overrides..., "JULIA_CPU_TARGET" => recipe.cpu_target)
+                      env_overrides...)
     recipe.verbose && println("Running: $inst_cmd")
     precompile_time = time_ns()
     if !run_with_suppressed_output(inst_cmd; quiet=recipe.quiet)
