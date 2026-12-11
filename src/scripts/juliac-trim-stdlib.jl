@@ -5,23 +5,6 @@
 let
     find_loaded_root_module(key::Base.PkgId) = Base.maybe_root_module(key)
 
-    SparseArrays = find_loaded_root_module(Base.PkgId(
-        Base.UUID("2f01184e-e22b-5df5-ae63-d93ebab69eaf"), "SparseArrays"))
-    if SparseArrays !== nothing && Base.USE_GPL_LIBS
-        @eval SparseArrays.CHOLMOD begin
-            function __init__()
-                ccall((:SuiteSparse_config_malloc_func_set, :libsuitesparseconfig),
-                    Cvoid, (Ptr{Cvoid},), cglobal(:jl_malloc, Ptr{Cvoid}))
-                ccall((:SuiteSparse_config_calloc_func_set, :libsuitesparseconfig),
-                    Cvoid, (Ptr{Cvoid},), cglobal(:jl_calloc, Ptr{Cvoid}))
-                ccall((:SuiteSparse_config_realloc_func_set, :libsuitesparseconfig),
-                    Cvoid, (Ptr{Cvoid},), cglobal(:jl_realloc, Ptr{Cvoid}))
-                ccall((:SuiteSparse_config_free_func_set, :libsuitesparseconfig),
-                Cvoid, (Ptr{Cvoid},), cglobal(:jl_free, Ptr{Cvoid}))
-            end
-        end
-    end
-
     Artifacts = find_loaded_root_module(Base.PkgId(
         Base.UUID("56f22d72-fd6d-98f1-02f0-08ddc0907c33"), "Artifacts"))
     if Artifacts !== nothing
