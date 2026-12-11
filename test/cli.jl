@@ -423,7 +423,7 @@ end
     projectroot = mktempdir()
     setup = """
     using Pkg
-    Pkg.develop(path=$(repr(ROOT)))
+    Pkg.develop(path=$(repr(pkgdir(JuliaC))))
     Pkg.instantiate()
     """
     @test success(`$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(projectroot) -e $setup`)
@@ -504,7 +504,7 @@ if Sys.isunix()
         #   https://github.com/JuliaLang/Pkg.jl/issues/4697
         #
         # FIXME: Delete this workaround once that bug is fixed.
-        pkgsrc = _writable_pkg_copy(ROOT)
+        pkgsrc = _writable_pkg_copy(pkgdir(JuliaC))
         depot_path = join([depot; Base.DEPOT_PATH], sep)
         install_script = """
         using Pkg
