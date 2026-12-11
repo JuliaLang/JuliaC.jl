@@ -3,7 +3,13 @@
 # Script to run in the process that generates juliac's object file output
 
 const HAS_DEINIT_API = isdefined(Base, :__init_build)
-const HAS_IMAGE_EMISSION_API = isdefined(Base.Compiler, :write_image)
+const HAS_IMAGE_EMISSION_API = isdefined(Base.Compiler, :write_image!)
+
+# `--trim` modes, with the values of the `trim` option of older Julia versions
+const TRIM_NO = 0x00
+const TRIM_SAFE = 0x01
+const TRIM_UNSAFE = 0x02
+const TRIM_UNSAFE_WARN = 0x03
 
 # Initialize some things not usually initialized when output is requested
 if !HAS_DEINIT_API
@@ -43,7 +49,7 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
     scripts_dir = abspath(dirname(PROGRAM_FILE))
     export_abi = nothing
     # Julia versions that write the image at exit take `--trim` themselves
-    trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : 0x00
+    trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : TRIM_NO
     it = Iterators.Stateful(ARGS)
     for arg in it
         if startswith(arg, "--source=")
@@ -68,10 +74,10 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
             export_abi = popfirst!(it)
         elseif startswith(arg, "--trim=")
             mode = split(arg, "=", limit=2)[2]
-            trim_mode = mode == "no" ? Base.Compiler.TRIM_NO :
-                        mode == "safe" ? Base.Compiler.TRIM_SAFE :
-                        mode == "unsafe" ? Base.Compiler.TRIM_UNSAFE :
-                        mode == "unsafe-warn" ? Base.Compiler.TRIM_UNSAFE_WARN :
+            trim_mode = mode == "no" ? TRIM_NO :
+                        mode == "safe" ? TRIM_SAFE :
+                        mode == "unsafe" ? TRIM_UNSAFE :
+                        mode == "unsafe-warn" ? TRIM_UNSAFE_WARN :
                         error("Invalid --trim mode: $mode")
         end
     end
@@ -222,8 +228,8 @@ end
 
 function verify_trim(code, verify_world::UInt)
     Compiler = Base.Compiler
-    trim_mode in (Compiler.TRIM_SAFE, Compiler.TRIM_UNSAFE_WARN) || return nothing
-    onlywarn = trim_mode == Compiler.TRIM_UNSAFE_WARN
+    trim_mode in (TRIM_SAFE, TRIM_UNSAFE_WARN) || return nothing
+    onlywarn = trim_mode == TRIM_UNSAFE_WARN
     try
         Core._call_in_world(verify_world, Compiler.TrimVerifier.verify_typeinf_trim,
                             stderr, code.codeinfos, onlywarn)
@@ -246,13 +252,22 @@ end
 
 # Modified version of Compiler.write_compiler_output (default image pipeline) with trim
 # verification + image strip features enabled.
-function write_compiler_output(verify_world::UInt)
+function write_compiler_output()
     Compiler = Base.Compiler
     opts = Base.JLOptions()
     path(p::Ptr{UInt8}) = p == C_NULL ? nothing : unsafe_string(p)
 
+    # Run the `atexit` hooks + undo changes to Base's heap due to `__init__` etc.
+    # (This must happen before waiting for scheduler quiescence)
+    Base.__finish_build()
+
+    # Run the pending finalizers, then keep finalizers from starting more work
     Compiler.wait_for_other_tasks()
-    trim = trim_mode != 0
+    GC.gc()
+    GC.enable_finalizers(false)
+    Compiler.wait_for_other_tasks()
+
+    trim = trim_mode != TRIM_NO
     compile_all = opts.compile_enabled == Base.JL_OPTIONS_COMPILE_ALL
     code = Compiler.collect_and_infer_code(inference_worlds(trim); trim, compile_all)
 
@@ -263,16 +278,15 @@ function write_compiler_output(verify_world::UInt)
     strip_ir = opts.strip_ir != 0
     native = Compiler.create_native(code; use_method_roots = !strip_ir) # JuliaC always writes native code
 
-    # Run the `atexit` hooks + undo changes to Base's heap due to `__init__` etc.
-    Base.__finish_build()
-
     # Emit a combined (no split .ji) image
     heap = Compiler.serialize_heap(code, native; trim, strip_ir,
                                    strip_metadata = opts.strip_metadata != 0)
-    Compiler.write_image(heap, native; o = path(opts.outputo), bc = path(opts.outputbc))
+    Compiler.write_image!(heap, native; o = path(opts.outputo), bc = path(opts.outputbc))
+    GC.enable_finalizers(true)
     return nothing
 end
 
+# Julia calls this in place of its default pipeline, once this script returns
 if HAS_IMAGE_EMISSION_API
-    write_compiler_output(verify_world)
+    var"#__write_compiler_output__#" = write_compiler_output
 end
