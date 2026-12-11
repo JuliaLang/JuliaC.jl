@@ -62,6 +62,7 @@ julia --project -e "using JuliaC; JuliaC.main(ARGS)" -- \
 - `--output-exe <name>`: Output native executable name (no path). Use `--bundle` to choose destination directory.
 - `--output-lib|--output-sysimage|--output-o|--output-bc <path>`: Output path for non-executable artifacts.
 - `--project <path>`: Project to instantiate/precompile (defaults to active project).
+- `--cpu-target <target>`: CPU target, or list of targets, to compile for, in the syntax of Julia's `--cpu-target` (quote a list for the shell: `--cpu-target='generic;haswell,clone_all'`). Defaults to `JULIA_CPU_TARGET` if set; otherwise to the targets of Julia's system image on Julia 1.13 and later, and to the CPU target of the running Julia before that.
 - `--bundle <dir>`: Copy required Julia libs/stdlibs and artifacts next to the output; also sets a relative rpath.
 - `--bundle-lazy-artifacts`: Also copy lazy artifacts into the bundle (off by default; opt in
   when your dependencies download artifacts on first use).
