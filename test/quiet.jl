@@ -4,7 +4,7 @@
 
 # Run the juliac CLI in a subprocess, capturing stdout, stderr and exit code.
 function run_juliac_capture(args::Vector{String}; dir=nothing)
-    cmd = `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(ROOT) -m JuliaC $args`
+    cmd = `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(JULIAC_PROJECT) -m JuliaC $args`
     cmd = ignorestatus(dir === nothing ? cmd : Cmd(cmd; dir=dir))
     out, err = IOBuffer(), IOBuffer()
     p = run(pipeline(cmd; stdout=out, stderr=err))
@@ -14,7 +14,7 @@ end
 @testset "Quiet mode" begin
     # Warm up package precompilation so the build subprocesses below don't emit
     # "Precompiling packages..." to stderr and trip the silence assertions.
-    run(pipeline(`$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(ROOT) -e "using JuliaC"`;
+    run(pipeline(`$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(JULIAC_PROJECT) -e "using JuliaC"`;
                  stdout=devnull, stderr=devnull))
 
     @testset "successful build is silent and exits 0" begin

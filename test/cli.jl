@@ -1,7 +1,7 @@
 using JSON
 
 function run_juliac_cli(args::Vector{String}; dir=nothing)
-    cmd = `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(ROOT) -m JuliaC $args`
+    cmd = `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(JULIAC_PROJECT) -m JuliaC $args`
     if dir !== nothing
         run(Cmd(cmd; dir=dir))
     else
