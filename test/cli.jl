@@ -240,11 +240,13 @@ end
         "--output-exe", "app",
         "--project", TEST_PROJ,
         "--trim=safe",
+        "--cpu-target", "generic",
         TEST_SRC,
         "--bundle",
         "--verbose",
     ]
     img, link, bun = JuliaC._parse_cli_args(args)
+    @test img.cpu_target == "generic"
     @test img.output_type == "--output-exe"
     @test img.project == TEST_PROJ
     @test img.trim_mode == "safe"
@@ -261,10 +263,12 @@ end
         "--compile-ccallable",
         "--experimental",
         "--trim",
+        "--cpu-target=generic;haswell,clone_all",
         TEST_LIB_SRC,
         "--bundle", outdir,
     ]
     img2, link2, bun2 = JuliaC._parse_cli_args(args2)
+    @test img2.cpu_target == "generic;haswell,clone_all"
     @test img2.output_type == "--output-lib"
     @test img2.add_ccallables
     @test "--experimental" in img2.julia_args
@@ -282,6 +286,10 @@ end
         "--verbose",
     ]
     img3, link3, bun3 = JuliaC._parse_cli_args(args3)
+    @test img3.cpu_target === nothing
+    for bad in (["--cpu-target"], ["--cpu-target="], ["--cpu-target", "--trim"])
+        @test_throws ErrorException JuliaC._parse_cli_args(vcat(args3, bad))
+    end
     @test img3.output_type == "--output-exe"
     @test link3.rpath == JuliaC.RPATH_JULIA  # Should use @julia when not bundling
     @test bun3.output_dir === nothing  # No bundling
@@ -536,9 +544,7 @@ if Sys.islinux()
         math_proj = abspath(joinpath(@__DIR__, "MathApp"))
         outdir = mktempdir()
         # Force generic CPU target to trigger libm symbol references
-        withenv("JULIA_CPU_TARGET" => "generic") do
-            run_juliac_cli(["--output-exe", "mathapp", "--trim", math_proj, "--bundle", outdir])
-        end
+        run_juliac_cli(["--output-exe", "mathapp", "--trim", "--cpu-target", "generic", math_proj, "--bundle", outdir])
         actual_exe = joinpath(outdir, "bin", "mathapp")
         @test isfile(actual_exe)
         output = read(`$actual_exe 1.0`, String)
