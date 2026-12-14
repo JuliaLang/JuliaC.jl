@@ -335,6 +335,41 @@ end
     @test occursin("Fast compilation test!", output)
 end
 
+@testset "Re-bundling into an existing bundle (#86)" begin
+    outdir = mktempdir()
+    exeout = joinpath(outdir, "prog_exe")
+    actual_exe = joinpath(outdir, "bin", basename(exeout) * (Sys.iswindows() ? ".exe" : ""))
+    libdir = joinpath(outdir, Sys.iswindows() ? "bin" : "lib", "julia")
+    # Building twice into the same directory must leave a working bundle
+    for _ in 1:2
+        img = JuliaC.ImageRecipe(
+            file = TEST_SRC,
+            output_type = "--output-exe",
+            project = TEST_PROJ,
+            trim_mode = "safe",
+            quiet = true,
+        )
+        JuliaC.compile_products(img)
+        link = JuliaC.LinkRecipe(image_recipe=img, outname=exeout, rpath=JuliaC.RPATH_BUNDLE)
+        JuliaC.link_products(link)
+        bun = JuliaC.BundleRecipe(link_recipe=link, output_dir=outdir)
+        JuliaC.bundle_products(bun)
+        @test isfile(actual_exe)
+        @test isdir(libdir) && !isempty(readdir(libdir))
+        @test occursin("Fast compilation test!", read(`$actual_exe`, String))
+    end
+end
+
+@testset "Output path that is a directory (#132)" begin
+    outdir = mktempdir()
+    img = JuliaC.ImageRecipe(file = TEST_SRC, output_type = "--output-exe", project = TEST_PROJ,
+                             trim_mode = "safe", img_path = joinpath(outdir, "missing.o.a"))
+    exeout = joinpath(outdir, "taken")
+    mkdir(Sys.iswindows() ? exeout * ".exe" : exeout)
+    link = JuliaC.LinkRecipe(image_recipe=img, outname=exeout)
+    @test_throws "already exists as a directory" JuliaC.link_products(link)
+end
+
 @testset "Suffix handling" begin
     outdir = mktempdir()
 
