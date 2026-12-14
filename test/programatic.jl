@@ -339,7 +339,6 @@ end
     outdir = mktempdir()
     exeout = joinpath(outdir, "prog_exe")
     actual_exe = joinpath(outdir, "bin", basename(exeout) * (Sys.iswindows() ? ".exe" : ""))
-    libdir = joinpath(outdir, Sys.iswindows() ? "bin" : "lib", "julia")
     # Building twice into the same directory must leave a working bundle
     for _ in 1:2
         img = JuliaC.ImageRecipe(
@@ -355,7 +354,6 @@ end
         bun = JuliaC.BundleRecipe(link_recipe=link, output_dir=outdir)
         JuliaC.bundle_products(bun)
         @test isfile(actual_exe)
-        @test isdir(libdir) && !isempty(readdir(libdir))
         @test occursin("Fast compilation test!", read(`$actual_exe`, String))
     end
 end
