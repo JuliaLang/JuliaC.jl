@@ -426,6 +426,7 @@ end
         `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(projectroot) -m JuliaC
          --output-exe $exename $(TEST_PROJ) --bundle $outdir --quiet`,
         "JULIA_LOAD_PATH" => projectroot * "/",
+        "JULIA_CPU_TARGET" => NOTRIM_CPU_TARGET,
     )
     @test success(cmd)
     actual_exe = Sys.iswindows() ? joinpath(outdir, "bin", exename * ".exe") : joinpath(outdir, "bin", exename)
@@ -515,6 +516,7 @@ if Sys.isunix()
         build_cmd = addenv(
             `$shim --output-exe $exename $(TEST_PROJ) --bundle $outdir --quiet`,
             "PATH" => bindir * sep * ENV["PATH"],
+            "JULIA_CPU_TARGET" => NOTRIM_CPU_TARGET,
         )
         @test success(build_cmd)
         actual_exe = joinpath(outdir, "bin", exename)
