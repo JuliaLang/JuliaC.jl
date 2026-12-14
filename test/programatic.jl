@@ -555,6 +555,7 @@ const DEP_PROJ = abspath(joinpath(@__DIR__, "DepProject"))
     img = JuliaC.ImageRecipe(
         file = DEP_PROJ,
         output_type = "--output-exe",
+        cpu_target = NOTRIM_CPU_TARGET,
         quiet = true,
     )
     JuliaC.compile_products(img)
