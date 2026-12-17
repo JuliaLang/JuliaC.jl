@@ -30,6 +30,51 @@ const TRIM_PROJ = abspath(joinpath(@__DIR__, "TrimmabilityProject"))
     @test filesize(actual_exe) < 2_500_000
 end
 
+FINDS_USED_LIBRARIES && @testset "Trimming: libraries used $how are bundled" for (how, code, value) in (
+        # LinearAlgebra's start-up code makes the same call, which must not count as a use.
+        # `Libdl` and `library_names` are also names in JuliaC's script.
+        ("by `ccall`", """
+            using LinearAlgebra, Libdl
+            library_names(x::AbstractString) = x
+            use() = (BLAS.set_num_threads(1); BLAS.get_num_threads())
+            """, "1"),
+        ("by `dlopen`", """
+            use() = Base.Libc.Libdl.dlopen("libopenblas$(Base.USE_BLAS64 ? "64_" : "")") != C_NULL
+            """, "true"),
+        ("by an unknown name", """
+            name::String = "libopenblas$(Base.USE_BLAS64 ? "64_" : "")"
+            use() = Base.Libc.Libdl.dlopen(name) != C_NULL
+            """, "true"))
+    outdir = mktempdir()
+    src = joinpath(outdir, "used.jl")
+    write(src, code, """
+        function (@main)(args)
+            println(Core.stdout, use())
+            return 0
+        end
+        """)
+    run_juliac_cli(["--output-exe", "used", "--trim=safe", "--project", TEST_PROJ,
+                    "--bundle", outdir, "--quiet", src])
+    @test any(startswith("libopenblas"), bundled_files(outdir))
+    test_dependencies_bundled(outdir)
+    @test readchomp(`$(joinpath(outdir, "bin", Sys.iswindows() ? "used.exe" : "used"))`) == value
+end
+
+if JuliaC._JULIA_DECLARES_RUNTIME_LIBRARIES
+    @testset "Standard library JLLs that packages depend on" begin
+        function jlls(deps...)
+            project = mktempdir()
+            uuids = Dict(pkg.name => pkg.uuid for pkg in keys(Base.loaded_modules) if pkg.uuid !== nothing)
+            write(joinpath(project, "Project.toml"), "[deps]\n",
+                  ("$dep = \"$(uuids[dep])\"\n" for dep in deps)...)
+            run(`$(Base.julia_cmd()) --project=$project -e "using Pkg; Pkg.instantiate()"`)
+            return JuliaC.jll_dependencies(JuliaC.PackageCompiler.create_pkg_context(project))
+        end
+        @test isempty(jlls("LinearAlgebra"))
+        @test issubset(["OpenBLAS_jll", "CompilerSupportLibraries_jll"], jlls("libblastrampoline_jll"))
+    end
+end
+
 @testset "Trimming: trimmability.jl (various constructs)" begin
     outdir = mktempdir()
     exeout = joinpath(outdir, "trimmability")

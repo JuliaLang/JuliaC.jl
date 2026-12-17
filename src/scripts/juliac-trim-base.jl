@@ -230,6 +230,13 @@ end
 end
 
 @eval Base.Libc.Libdl begin
+    if isdefined(@__MODULE__, :add_dependency!)
+        # JuliaC finds the dependencies of libraries by calls of this, so it can't be inlined
+        @noinline function add_dependency!(ll::LazyLibrary, dep::LazyLibrary)
+            @lock ll.lock push!(ll.dependencies(), dep)
+        end
+    end
+
     if isdefined(@__MODULE__, :LazyLibraryCallback)
         # `--trim` compiles all `LazyLibraryCallback`s, so only those are callable
         @noinline function _invoke_on_load_callback(@nospecialize(cb))

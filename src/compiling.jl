@@ -246,7 +246,7 @@ function compile_products(recipe::ImageRecipe)
     end
     cmd = `$cmd $(joinpath(JuliaC.SCRIPTS_DIR, "juliac-buildscript.jl")) --scripts-dir $(JuliaC.SCRIPTS_DIR) --source $(abspath(recipe.file)) $(recipe.output_type)`
     if is_trim_enabled(recipe)
-        cmd = `$cmd --trim=$(recipe.trim_mode)`
+        cmd = `$cmd --trim=$(recipe.trim_mode) --used-libs $(used_libraries_file(recipe))`
     end
     if recipe.add_ccallables
         cmd = `$cmd --compile-ccallable`

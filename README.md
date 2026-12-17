@@ -127,6 +127,8 @@ binary size:
 --trim=safe
 ```
 
+On Julia 1.15+, bundles of trimmed programs only have the shared libraries that the program uses. To keep those of a standard library JLL anyway, such as `OpenBLAS_jll`, add it to the project's dependencies.
+
 On certain builds, `--trim` requires `--experimental` (JuliaC will pass it through if needed).
 
 ### C-callable entrypoints
