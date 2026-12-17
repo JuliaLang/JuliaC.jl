@@ -205,6 +205,10 @@ end
     ret_ptr_ptr = abi["types"][findfirst(t -> t["id"] == fn_void_ptr_ptr["returns"]["type_id"], abi["types"])::Int]
     @test ret_ptr_ptr["kind"] == "pointer"
     @test ret_ptr_ptr["pointee_type_id"] == ret_ptr["id"]
+
+    # Unnamed arguments should be exported with a `null` name
+    unnamed = abi["functions"][findfirst(x -> x["symbol"] == "unnamed_arguments", abi["functions"])::Int]
+    @test all(isnothing, arg["name"] for arg in unnamed["arguments"])
 end
 
 @testset "CLI library privatize end-to-end" begin
