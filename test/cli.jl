@@ -218,12 +218,17 @@ end
         TEST_LIB_SRC,
         "--bundle", outdir,
         "--privatize",
+        "--strip-libraries",
         "--quiet",
     ]
     run_juliac_cli(cliargs)
     dlext = Base.BinaryPlatforms.platform_dlext()
     libpath = joinpath(outdir, Sys.iswindows() ? "bin" : "lib", basename(libout) * "." * dlext)
     @test isfile(libpath)
+    libgmp = basename(realpath(Base.Libc.Libdl.dlpath(Base.GMP.libgmp)))
+    stripped = [joinpath(root, libgmp) for (root, _, files) in walkdir(outdir) if libgmp in files]
+    @test !isempty(stripped)
+    @test all(f -> filesize(f) < filesize(Base.Libc.Libdl.dlpath(Base.GMP.libgmp)), stripped)
     # Check salted libjulia exists in bundle
     if Sys.isunix()
         # Verify the built library can be dlopened and called from a fresh Julia process
@@ -316,6 +321,10 @@ end
         "--bundle-lazy-artifacts",
     ]
     @test_throws ErrorException JuliaC._parse_cli_args(args_lazy_no_bundle)
+
+    # --strip-libraries requires --bundle
+    @test JuliaC._parse_cli_args([args; "--strip-libraries"])[3].strip_libraries
+    @test_throws ErrorException JuliaC._parse_cli_args([args3; "--strip-libraries"])
 
     # --privatize, with and without an explicit salt
     priv_args(extra) = String[

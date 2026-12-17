@@ -126,7 +126,7 @@ function patch_version!(infile::AbstractString, oldver::Vector{UInt8}, newver::V
         # patch .strtab sym@oldver symbols
         if patch_strtab
             stab = findfirst(Sections(oh), ".strtab")
-            patch_strtab!(stab, oldver, newver)
+            isnothing(stab) || patch_strtab!(stab, oldver, newver) # missing if stripped
         end
     end
     return nothing
