@@ -52,6 +52,55 @@ let
         end
     end
 
+    LinearAlgebra = find_loaded_root_module(Base.PkgId(
+        Base.UUID("37e2e46d-f89d-539d-b4ee-838fcccc9c8e"), "LinearAlgebra"))
+    # Julia 1.13 loads BLAS at startup, but bundles of programs that don't use it don't have it.
+    # Later versions load it on first use.
+    if LinearAlgebra !== nothing && v"1.13-" <= VERSION < v"1.14-"
+        @eval LinearAlgebra.OpenBLAS_jll begin
+            function __init__()
+                if !haskey(ENV, "OPENBLAS_MAIN_FREE")
+                    ENV["OPENBLAS_MAIN_FREE"] = "1"
+                end
+                if !haskey(ENV, "OPENBLAS_NUM_THREADS") &&
+                   !haskey(ENV, "GOTO_NUM_THREADS") &&
+                   !haskey(ENV, "OMP_NUM_THREADS")
+                    ENV["OPENBLAS_DEFAULT_NUM_THREADS"] = "1"
+                end
+                dlopen(_libgfortran; throw_error=false)
+                handle = dlopen(libopenblas; throw_error=false)
+                handle === nothing && return
+                global libopenblas_handle = handle
+                global libopenblas_path = dlpath(handle)
+                global artifact_dir = dirname(Sys.BINDIR)
+                LIBPATH[] = dirname(libopenblas_path)
+                push!(LIBPATH_list, LIBPATH[])
+                return
+            end
+        end
+        @eval LinearAlgebra.libblastrampoline_jll begin
+            function __init__()
+                handle = dlopen(libblastrampoline; throw_error=false)
+                handle === nothing && return
+                global libblastrampoline_handle = handle
+                global libblastrampoline_path = dlpath(handle)
+                global artifact_dir = dirname(Sys.BINDIR)
+                LIBPATH[] = dirname(libblastrampoline_path)
+                push!(LIBPATH_list, LIBPATH[])
+                return
+            end
+        end
+        @eval LinearAlgebra begin
+            function __init__()
+                if OpenBLAS_jll.libopenblas_handle != C_NULL &&
+                   libblastrampoline_jll.libblastrampoline_handle != C_NULL
+                    lbt_openblas_onload_callback()
+                end
+                return
+            end
+        end
+    end
+
     Pkg = find_loaded_root_module(Base.PkgId(
         Base.UUID("44cfe95a-1eb2-52ea-b672-e2afdf69b78f"), "Pkg"))
     if Pkg !== nothing

@@ -2,6 +2,9 @@
 
 const TRIM_PROJ = abspath(joinpath(@__DIR__, "TrimmabilityProject"))
 
+has_blas(dir) =
+    any(((_, _, files),) -> any(startswith("libopenblas"), files), walkdir(dir))
+
 @testset "Trimming: executable size check" begin
     # Uses the existing TEST_SRC (test.jl) hello world
     # Verifies the executable size stays reasonable
@@ -28,6 +31,27 @@ const TRIM_PROJ = abspath(joinpath(@__DIR__, "TrimmabilityProject"))
 
     # Test that the executable size stays reasonable (< 2.5MB for the executable itself)
     @test filesize(actual_exe) < 2_500_000
+
+    if VERSION >= v"1.13-" && Base.USE_BLAS64
+        @test !has_blas(outdir)
+        @test occursin("Fast compilation test!", read(`$actual_exe`, String))
+    end
+end
+
+@testset "Trimming: BLAS is bundled if it is used" begin
+    outdir = mktempdir()
+    src = joinpath(outdir, "matmul.jl")
+    write(src, """
+        function (@main)(args)
+            A = fill(2.0, 100 + length(args), 100)
+            println(Core.stdout, (A * A')[1, 1])
+            return 0
+        end
+        """)
+    run_juliac_cli(["--output-exe", "matmul", "--trim=safe", "--project", TEST_PROJ,
+                    "--bundle", outdir, "--quiet", src])
+    @test has_blas(outdir)
+    @test readchomp(`$(joinpath(outdir, "bin", "matmul"))`) == "400.0"
 end
 
 @testset "Trimming: trimmability.jl (various constructs)" begin

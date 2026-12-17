@@ -127,6 +127,8 @@ binary size:
 --trim=safe
 ```
 
+On Julia 1.13+, bundles of trimmed programs that don't call BLAS or LAPACK routines leave out OpenBLAS.
+
 On certain builds, `--trim` requires `--experimental` (JuliaC will pass it through if needed).
 
 ### C-callable entrypoints

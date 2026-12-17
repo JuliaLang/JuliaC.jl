@@ -1,3 +1,23 @@
+const BLAS_JLLS = ("OpenBLAS_jll", "libblastrampoline_jll")
+
+"""
+    needs_blas(recipe::ImageRecipe, ctx) -> Bool
+
+Whether a trimmed image calls BLAS or LAPACK, or a package in its manifest has a library that
+may need them. LinearAlgebra is in the system image, so a program can call them without
+depending on it.
+"""
+function needs_blas(recipe::ImageRecipe, ctx)
+    # Julia 1.12 can't start without BLAS. The names below are only distinctive with the suffix.
+    (VERSION >= v"1.13-" && Base.USE_BLAS64) || return true
+    for (_, pkg) in ctx.env.manifest
+        pkg.name in ("LinearAlgebra", BLAS_JLLS...) && continue
+        any(in(BLAS_JLLS), keys(pkg.deps)) && return true
+    end
+    # Names of routines, like `dgemm_64_` and `cblas_zdotc_sub64_`
+    return occursin(r"[sdcz][a-z0-9]+_(sub)?64_(?![A-Za-z0-9_])", read(recipe.img_path, String))
+end
+
 function bundle_products(recipe::BundleRecipe)
     bundle_start = time_ns()
 
@@ -23,6 +43,9 @@ function bundle_products(recipe::BundleRecipe)
     ctx2 = PackageCompiler.create_pkg_context(image_recipe.instantiated_project)
     stdlibs = unique(vcat(PackageCompiler.gather_stdlibs_project(ctx2),
                           intersect(PackageCompiler._STDLIBS, map(x->x.name, Base._sysimage_modules))))
+    if is_trim_enabled(image_recipe) && !needs_blas(image_recipe, ctx2)
+        setdiff!(stdlibs, BLAS_JLLS)
+    end
     libs_info = _JULIA_DECLARES_RUNTIME_LIBRARIES ? bundle_libraries(recipe, stdlibs) :
                 PackageCompiler.bundle_julia_libraries(recipe.output_dir, stdlibs; quiet)
     artifacts_info = PackageCompiler.bundle_artifacts(ctx2, recipe.output_dir;
