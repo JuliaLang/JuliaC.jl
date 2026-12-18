@@ -420,18 +420,14 @@ end
 # Simulate the Pkg-app shim env by running `julia -m JuliaC` with
 # JULIA_LOAD_PATH pointing at a JuliaC-containing project, the way the shim does.
 @testset "Pkg app JULIA_LOAD_PATH isolation (#106)" begin
-    projectroot = mktempdir()
-    setup = """
-    using Pkg
-    Pkg.develop(path=$(repr(pkgdir(JuliaC))))
-    Pkg.instantiate()
-    """
-    @test success(`$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(projectroot) -e $setup`)
+    # The project these tests run in contains JuliaC. A new project would resolve the newest
+    # release of every dependency instead of the versions the caller chose.
+    projectroot = dirname(ROOT)
 
     outdir = mktempdir()
     exename = "app_pkgapp"
     cmd = addenv(
-        `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(projectroot) -m JuliaC
+        `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(ROOT) -m JuliaC
          --output-exe $exename $(TEST_PROJ) --bundle $outdir --quiet`,
         "JULIA_LOAD_PATH" => projectroot * "/",
         "JULIA_CPU_TARGET" => NOTRIM_CPU_TARGET,
@@ -505,10 +501,18 @@ if Sys.isunix()
         #
         # FIXME: Delete this workaround once that bug is fixed.
         pkgsrc = _writable_pkg_copy(pkgdir(JuliaC))
+        # Start from the manifest these tests run with, so that the dependencies keep the
+        # versions the caller chose instead of resolving to the newest releases.
+        manifest = Base.project_file_manifest_path(ROOT)
+        if manifest !== nothing && isfile(manifest)
+            cp(manifest, joinpath(pkgsrc, "Manifest.toml"))
+            chmod(joinpath(pkgsrc, "Manifest.toml"), 0o644)
+        end
         depot_path = join([depot; Base.DEPOT_PATH], sep)
         install_script = """
         using Pkg
         Pkg.activate($(repr(pkgsrc)))
+        Pkg.resolve()
         Pkg.instantiate()
         Pkg.Apps.develop(; path=$(repr(pkgsrc)))
         """
