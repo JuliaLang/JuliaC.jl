@@ -221,7 +221,9 @@ end
 # this last to avoid re-inferring JuliaLowering
 if trim_mode != 0
     @eval Base begin
-        invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
+        # Force specialization on `f` and `args`: Julia does not specialize `Function` and
+        # `Vararg` arguments that are only passed on, which breaks non-inlined calls under `--trim`.
+        invokelatest_trimmed(f::F, args::Vararg{Any,N}; kwargs...) where {F,N} = f(args...; kwargs...)
         const invokelatest = invokelatest_trimmed
     end
 end
