@@ -2,6 +2,7 @@
 module TrimmabilityProject
 
 using HostCPUFeatures
+using LinearAlgebra
 using Sockets
 
 world::String = "world!"
@@ -99,6 +100,12 @@ function _test_regex()
     return string("regex: ", user, " ", replaced, " ", vowels, " ", occursin(r"^tr", "trim"))
 end
 
+# a product large enough to go to BLAS, which needs OpenBLAS to be bundled
+function _test_blas()
+    A = fill(2.0, 8, 8)
+    return string("blas: ", (A * A)[1, 1])
+end
+
 function @main(args::Vector{String})::Cint
     println(Core.stdout, str())
     println(Core.stdout, PROGRAM_FILE)
@@ -120,6 +127,7 @@ function @main(args::Vector{String})::Cint
     println(Core.stdout, _test_cat())
     println(Core.stdout, _test_nested_reductions())
     println(Core.stdout, _test_regex())
+    println(Core.stdout, _test_blas())
 
     try
         sock = connect("localhost", 4900)

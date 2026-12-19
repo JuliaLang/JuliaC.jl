@@ -35,7 +35,12 @@ function stdlib_libraries(stdlib::AbstractString)
     # PackageCompiler 2.4.6 asks the JLL for its libraries; older versions have a table
     if isdefined(PackageCompiler, :stdlib_jll_files)
         endswith(stdlib, "_jll") || return String[]
-        return PackageCompiler.stdlib_jll_files(String(stdlib), Base.Linking.private_libdir())
+        # on Windows the DLLs are in `Sys.BINDIR`, not the private libdir
+        for dir in Base.Linking.library_dirs()
+            files = PackageCompiler.stdlib_jll_files(String(stdlib), dir)
+            isempty(files) || return files
+        end
+        return String[]
     end
     return Base.Linking.library_files(get(Vector{String}, PackageCompiler.jll_mapping, stdlib))
 end
