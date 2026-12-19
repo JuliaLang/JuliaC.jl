@@ -470,6 +470,12 @@ end
     # Supported options should pass validation
     JuliaC._validate_jl_options(Dict("handle-signals" => "no"))
     JuliaC._validate_jl_options(Dict("threads" => "1"))
+    JuliaC._validate_jl_options(Dict("gcthreads" => "1"))
+    JuliaC._validate_jl_options(Dict("heap-size-hint" => "64M"))
+    @static if VERSION >= v"1.13.0-DEV"
+        JuliaC._validate_jl_options(Dict("heap-target-increment" => "4M"))
+        JuliaC._validate_jl_options(Dict("hard-heap-limit" => "128M"))
+    end
 end
 
 @testset "jl_options applied at runtime" begin
@@ -477,16 +483,23 @@ end
     jlopts_src = joinpath(@__DIR__, "jloptions_check.jl")
     outdir = mktempdir()
     exeout = joinpath(outdir, "jlopts_exe")
+    rt_opts = Dict(
+        "handle-signals" => "no",
+        "threads" => "1",
+        "gcthreads" => "1",
+        "heap-size-hint" => "64M",
+    )
+    @static if VERSION >= v"1.13.0-DEV"
+        rt_opts["heap-target-increment"] = "4M"
+        rt_opts["hard-heap-limit"] = "128M"
+    end
     img = JuliaC.ImageRecipe(
         file = jlopts_src,
         output_type = "--output-exe",
         project = TEST_PROJ,
         trim_mode = "safe",
         quiet = true,
-        jl_options = Dict(
-            "handle-signals" => "no",
-            "threads" => "1",
-        ),
+        jl_options = rt_opts,
     )
     JuliaC.compile_products(img)
     link = JuliaC.LinkRecipe(image_recipe=img, outname=exeout, rpath=JuliaC.RPATH_BUNDLE)
@@ -500,6 +513,12 @@ end
     @test occursin("handle_signals=0", output)
     @test occursin("nthreads=1", output)
     @test occursin("nthreadpools=1", output)
+    @test occursin("nmarkthreads=1", output)
+    @test occursin("heap_size_hint=$(64 * 1024 * 1024)", output)
+    @static if VERSION >= v"1.13.0-DEV"
+        @test occursin("heap_target_increment=$(4 * 1024 * 1024)", output)
+        @test occursin("hard_heap_limit=$(128 * 1024 * 1024)", output)
+    end
 end
 
 @testset "jl_options applied at runtime (library)" begin

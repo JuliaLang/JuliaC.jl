@@ -306,9 +306,12 @@ function compile_products(recipe::ImageRecipe)
     push!(recipe.extra_objects, obj)
 end
 
-const _SUPPORTED_JL_OPTIONS = Set([
+const _SUPPORTED_JL_OPTIONS = Set(String[
     "handle-signals",
     "threads",
+    "gcthreads",
+    "heap-size-hint",
+    (VERSION >= v"1.13.0-DEV" ? ("heap-target-increment", "hard-heap-limit") : ())...,
 ])
 
 """

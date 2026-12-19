@@ -361,6 +361,17 @@ end
     @test img_jlopt3.jl_options["handle-signals"] == "no"
     @test img_jlopt3.jl_options["threads"] == "4,2"
 
+    # GC --jl-option flags
+    args_gc = String[
+        "--output-exe", "myapp",
+        "--jl-option=gcthreads=1",
+        "--jl-option=heap-size-hint=64M",
+        TEST_SRC,
+    ]
+    img_gc, _, _ = JuliaC._parse_cli_args(args_gc)
+    @test img_gc.jl_options["gcthreads"] == "1"
+    @test img_gc.jl_options["heap-size-hint"] == "64M"
+
     # --jl-option missing value
     @test_throws ErrorException JuliaC._parse_cli_args(String[
         "--output-lib", joinpath(mktempdir(), "mylib"), TEST_LIB_SRC, "--jl-option"])
