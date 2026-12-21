@@ -472,9 +472,13 @@ end
     JuliaC._validate_jl_options(Dict("threads" => "1"))
     JuliaC._validate_jl_options(Dict("gcthreads" => "1"))
     JuliaC._validate_jl_options(Dict("heap-size-hint" => "64M"))
-    @static if VERSION >= v"1.13.0-DEV"
-        JuliaC._validate_jl_options(Dict("heap-target-increment" => "4M"))
-        JuliaC._validate_jl_options(Dict("hard-heap-limit" => "128M"))
+    for (key, value, field) in (("heap-target-increment", "4M", :heap_target_increment),
+                                ("hard-heap-limit", "128M", :hard_heap_limit))
+        if hasfield(Base.JLOptions, field)
+            @test isnothing(JuliaC._validate_jl_options(Dict(key => value)))
+        else
+            @test_throws ErrorException JuliaC._validate_jl_options(Dict(key => value))
+        end
     end
 end
 
@@ -489,10 +493,8 @@ end
         "gcthreads" => "1",
         "heap-size-hint" => "64M",
     )
-    @static if VERSION >= v"1.13.0-DEV"
-        rt_opts["heap-target-increment"] = "4M"
-        rt_opts["hard-heap-limit"] = "128M"
-    end
+    hasfield(Base.JLOptions, :heap_target_increment) && (rt_opts["heap-target-increment"] = "4M")
+    hasfield(Base.JLOptions, :hard_heap_limit) && (rt_opts["hard-heap-limit"] = "128M")
     img = JuliaC.ImageRecipe(
         file = jlopts_src,
         output_type = "--output-exe",
@@ -508,16 +510,17 @@ end
     JuliaC.bundle_products(bun)
     actual_exe = Sys.iswindows() ? joinpath(outdir, "bin", basename(exeout) * ".exe") : joinpath(outdir, "bin", basename(exeout))
     @test isfile(actual_exe)
-    output = read(`$actual_exe`, String)
-    # JL_OPTIONS_HANDLE_SIGNALS_OFF == 0
-    @test occursin("handle_signals=0", output)
-    @test occursin("nthreads=1", output)
-    @test occursin("nthreadpools=1", output)
-    @test occursin("nmarkthreads=1", output)
-    @test occursin("heap_size_hint=$(64 * 1024 * 1024)", output)
-    @static if VERSION >= v"1.13.0-DEV"
-        @test occursin("heap_target_increment=$(4 * 1024 * 1024)", output)
-        @test occursin("hard_heap_limit=$(128 * 1024 * 1024)", output)
+    output = readlines(`$actual_exe`)
+    @test "handle_signals=0" in output
+    @test "nthreads=1" in output
+    @test "nthreadpools=1" in output
+    @test "nmarkthreads=1" in output
+    @test "heap_size_hint=$(64 * 1024 * 1024)" in output
+    if haskey(rt_opts, "heap-target-increment")
+        @test "heap_target_increment=$(4 * 1024 * 1024)" in output
+    end
+    if haskey(rt_opts, "hard-heap-limit")
+        @test "hard_heap_limit=$(128 * 1024 * 1024)" in output
     end
 end
 
