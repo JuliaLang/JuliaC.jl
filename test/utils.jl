@@ -40,7 +40,8 @@ function load_in_c_process(product)
     mktempdir() do dir
         host = joinpath(dir, "loadlibrary.exe")
         gcc = JuliaC.mingw_tool("gcc.exe")
-        run(`$gcc -static-libgcc -o $host $(joinpath(@__DIR__, "c", "loadlibrary.c"))`)
+        compile = `$gcc -static-libgcc -o $host $(joinpath(@__DIR__, "c", "loadlibrary.c"))`
+        run(addenv(compile, "PATH" => ENV["PATH"] * ";" * JuliaC.mingw_bindir()))
         cmd = Cmd(`$host $(abspath(product))`; dir)
         cmd = addenv(cmd, "PATH" => joinpath(ENV["SystemRoot"], "System32"))
         proc = run(cmd; wait=false)

@@ -57,7 +57,11 @@ end
                 src = joinpath(dir, "fixture.c")
                 product = joinpath(dir, "fixture.dll")
                 write(src, "int answer(void) { return 42; }")
-                run(`$gcc -shared -o $product $src`)
+                compile = `$gcc -shared -o $product $src`
+                if Sys.iswindows()
+                    compile = addenv(compile, "PATH" => ENV["PATH"] * ";" * JuliaC.mingw_bindir())
+                end
+                run(compile)
                 dlls = ["libjulia.dll", "libgcc_s_seh-1.dll"]
                 JuliaC.inject_private_manifest!(product, dlls, "salt"; objcopy)
                 open(product) do io
