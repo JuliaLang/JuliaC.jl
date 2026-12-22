@@ -71,6 +71,7 @@ julia --project -e "using JuliaC; JuliaC.main(ARGS)" -- \
   from the product and Julia versions. An explicit salt must match
   `[A-Za-z_][A-Za-z0-9_]*` and contain at most 8 characters.
 - `--trim[=mode]`: Enable code trimming (e.g. `--trim=safe`). Use `--trim=no` to disable.
+- `--collect-hook <file>`: Experimental collection hook (Julia 1.14+, requires `--trim`).
 - `--compile-ccallable`: Export `ccallable` entrypoints (see C-callable section).
 - `--experimental`: Forwarded to Julia; required for `--trim` on some builds.
 - `--verbose`: Print underlying commands and timing.
@@ -134,12 +135,16 @@ On certain builds, `--trim` requires `--experimental` (JuliaC will pass it throu
 If you pass `--compile-ccallable` (or set `ImageRecipe.add_ccallables = true`), JuliaC will export `ccallable` entrypoints discovered in your code. This is often used when building libraries intended to be called from C or other languages.
 
 Experimental: `--collect-hook <file>` (or `ImageRecipe.collect_hook`) requires Julia's
-image emission API (Julia 1.14+). The file's last expression must be a callable
-taking the collected code and returning `Bool`: `true` requests another collection,
+image emission API (Julia 1.14+) and `--trim`. The file is evaluated in `Main`; its
+last expression must be a callable taking Julia's internal collected-code type
+(which may change) and returning `Bool`: `true` requests another collection,
 `false` finishes discovery. At most four passes run, before the normal final collection.
 For example, a hook can inspect marker specializations, compile images in a subprocess,
 and add methods returning those images. This also works for libraries with only
-`@ccallable` entry points and no `@main`.
+`@ccallable` entry points and no `@main`. Hooks run before JuliaC's own trim overrides
+and entry points, so markers reachable only from those are not seen. A Julia subprocess
+must pass its own `-C` (e.g. `-C native`): `Base.julia_cmd()` inherits JuliaC's
+multi-target CPU setting.
 
 Hooks must not load or define modules with `__init__`; the build reports their names
 and fails, since those initializers would run in the final program. Do that work in
