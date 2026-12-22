@@ -83,4 +83,13 @@ let
             __init__() = rand()
         end
     end
+
+    REPL = find_loaded_root_module(Base.PkgId(
+        Base.UUID("3fa0cd96-eef1-5676-8a61-b3b8758bbffb"), "REPL"))
+    # registers faces with StyledStrings, on Julia 1.13 and later
+    if REPL !== nothing && isdefined(REPL, :History) && isdefined(REPL.History, :__init__)
+        @eval REPL.History begin
+            __init__() = rand()
+        end
+    end
 end
