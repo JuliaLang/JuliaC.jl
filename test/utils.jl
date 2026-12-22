@@ -33,3 +33,19 @@ function load_in_julia_process(product)
 end
 # notrim takes a while so only build one target
 const NOTRIM_CPU_TARGET = "generic"
+
+# Keep the host executable and its working directory outside the bundle. Only Windows'
+# system directory is on PATH; neither Julia nor the bundle can supply missing imports.
+function load_in_c_process(product)
+    mktempdir() do dir
+        host = joinpath(dir, "loadlibrary.exe")
+        gcc = JuliaC.mingw_tool("gcc.exe")
+        run(`$gcc -static-libgcc -o $host $(joinpath(@__DIR__, "c", "loadlibrary.c"))`)
+        cmd = Cmd(`$host $(abspath(product))`; dir)
+        cmd = addenv(cmd, "PATH" => joinpath(ENV["SystemRoot"], "System32"))
+        proc = run(cmd; wait=false)
+        timedwait(() -> process_exited(proc), 180) === :ok || kill(proc)
+        wait(proc)
+        @test success(proc)
+    end
+end

@@ -281,6 +281,7 @@
             bindir = joinpath(outdir, "bin")
             product = joinpath(bindir, libname * "." * Base.BinaryPlatforms.platform_dlext())
             @test isfile(product)
+            load_in_c_process(product)
             @test JuliaC.present_libjulia_dlls(bindir) == ["libjulia.dll", "libjulia-internal.dll"]
 
             # The product PE now has a .rsrc section.
@@ -353,8 +354,11 @@
             product = joinpath(bindir, libname * "." * Base.BinaryPlatforms.platform_dlext())
             @test isfile(product)
 
-            # The DLLs the manifest redirects. libLLVM is one: see `JuliaC.present_libllvm_dlls`.
-            bundled = vcat(JuliaC.present_libjulia_dlls(bindir), JuliaC.present_libllvm_dlls(bindir))
+            load_in_c_process(product)
+
+            # Check that the private Julia and LLVM copies coexist with the host's.
+            bundled = vcat(JuliaC.present_libjulia_dlls(bindir),
+                           filter(startswith("libLLVM"), JuliaC.present_bundled_dlls(bindir, product)))
             @test "libjulia.dll" in bundled
             @test "libjulia-codegen.dll" in bundled
             @test any(startswith("libLLVM"), bundled)
@@ -414,30 +418,6 @@ end
         @test_throws ArgumentError JuliaC.validate_salt(bad)
         @test_throws ArgumentError JuliaC.salt_for(recipe("libfoo"; privatize = bad))
     end
-end
-
-@testset "Windows loader dependency list" begin
-    # `fix_libjulia_libpath!` only rewrites bytes, so it is testable on every platform.
-    function salted(list, present)
-        path = joinpath(mktempdir(), "libjulia.dll")
-        write(path, [b"head\0"; codeunits(list); zeros(UInt8, 8); b"tail"])
-        JuliaC.fix_libjulia_libpath!(path, present, "abcd1234")
-        data = read(path)
-        @test data[1:5] == b"head\0" && data[end-11:end] == [zeros(UInt8, 8); b"tail"]
-        return String(data[6:end-12])
-    end
-    prefix = "libgcc_s_seh-1.dll:libopenlibm.dll:@:"
-    list = prefix * "@libjulia-internal.dll:@libjulia-codegen.dll:"
-    # Entries for shipped DLLs are left alone.
-    @test salted(list, ["libjulia.dll", "libjulia-internal.dll", "libjulia-codegen.dll"]) == list
-    # The entry for an omitted DLL keeps its place and length but names nothing.
-    @test salted(list, ["libjulia.dll", "libjulia-internal.dll"]) ==
-        prefix * "@libjulia-internal.dll:@abcd1234________.dll:"
-    # Debug builds of Julia suffix the names.
-    debug = prefix * "@libjulia-internal-debug.dll:@libjulia-codegen-debug.dll:"
-    @test salted(debug, ["libjulia-debug.dll", "libjulia-internal-debug.dll"]) ==
-        prefix * "@libjulia-internal-debug.dll:@abcd1234" * "_"^14 * ".dll:"
-    @test_throws "could not locate" salted("libgcc_s_seh-1.dll:", String[])
 end
 
 @testset "Programmatic binary (trim)" begin

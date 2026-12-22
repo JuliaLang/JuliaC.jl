@@ -2,7 +2,7 @@
 # bundled beside it, with two PE-level edits driven directly from this file.
 #
 # 1. `inject_private_manifest!` gives the product an SxS private-assembly `RT_MANIFEST`
-#    resource whose `<file>` entries name the bundled `libjulia*.dll` siblings. The loader
+#    resource whose `<file>` entries name the bundled DLL siblings. The loader
 #    resolves those names from the product's own directory, ahead of any same-named DLL
 #    on `PATH`.
 # 2. `fix_libjulia_libpath!` salts the bundled `libjulia.dll`'s dependency-list entries for
@@ -24,6 +24,9 @@ const TEMPLATE_DIR = @path joinpath(@__DIR__, "template")
 const MANIFEST_ADDRESS_OFFSET = UInt(0x48)  # .OffsetToData
 const MANIFEST_SIZE_OFFSET    = UInt(0x4c)  # .Size
 
+xml_escape(s) = replace(s, '&' => "&amp;", '<' => "&lt;", '>' => "&gt;",
+                        '"' => "&quot;", '\'' => "&apos;")
+
 """
     generate_manifest_xml(identity_name, dll_names) -> Vector{UInt8}
 
@@ -33,10 +36,10 @@ Build the UTF-8 bytes of an SxS private-assembly RT_MANIFEST that redirects each
 function generate_manifest_xml(identity_name::AbstractString, dll_names)
     io = IOBuffer()
     print(io, "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n")
-    print(io, "    <assemblyIdentity type=\"win32\" name=\"", identity_name,
+    print(io, "    <assemblyIdentity type=\"win32\" name=\"", xml_escape(identity_name),
               "\" version=\"1.0.0.0\"></assemblyIdentity>\n")
     for dll in dll_names
-        print(io, "    <file name=\"", dll, "\"></file>\n")
+        print(io, "    <file name=\"", xml_escape(dll), "\"></file>\n")
     end
     print(io, "</assembly>\n")
     return Vector{UInt8}(String(take!(io)))
@@ -96,7 +99,8 @@ loader resolves those DLLs from the product's own directory:
 A product that already has a `.rsrc` section is rejected: its resources would have to be
 merged with the manifest, which this does not do.
 """
-function inject_private_manifest!(product_path, dll_names, salt::AbstractString)
+function inject_private_manifest!(product_path, dll_names, salt::AbstractString;
+                                  objcopy=mingw_tool("objcopy.exe"))
     has_rsrc = open(product_path) do io
         findfirst(Sections(only(ObjectFile.readmeta(io))), ".rsrc") !== nothing
     end
@@ -110,7 +114,6 @@ function inject_private_manifest!(product_path, dll_names, salt::AbstractString)
     # the image base, warns "section below image base", exits 0 anyway, and leaves an RVA
     # outside `SizeOfImage` that the loader rejects with ERROR_BAD_EXE_FORMAT ("%1 is not a
     # valid Win32 application").
-    objcopy = mingw_tool("objcopy.exe")
     rsrc_vma = next_free_section_vma(product_path)
     sectionfile = tempname()
     try
@@ -207,20 +210,13 @@ function present_libjulia_dlls(bindir)
     return [dll for dll in libjulia_dll_candidates() if isfile(joinpath(bindir, dll))]
 end
 
-"""
-    present_libllvm_dlls(bindir) -> Vector{String}
-
-The bundled `libLLVM-*.dll`, if any (its name carries the LLVM major version; trimmed
-bundles ship none). The manifest must redirect it alongside the libjulia DLLs: LLVM keeps
-its registered-module set in libLLVM's own data segment, so a private `libjulia-codegen`
-bound to the host's libLLVM shares that set with the host runtime, and Julia >= 1.14
-(JuliaLang/julia#60988) aborts in `JuliaOJIT`'s constructor on the resulting duplicate
-registration ("unable to dlopen libjulia dependency / Library already loaded").
-"""
-function present_libllvm_dlls(bindir)
-    isdir(bindir) || return String[]
-    return sort!([f for f in readdir(bindir)
-                  if startswith(f, "libLLVM") && endswith(f, ".dll")])
+# Include transitive runtime dependencies too: a non-Julia host does not have Julia's
+# bin directory on its DLL search path. Do not list the product as its own dependency.
+function present_bundled_dlls(bindir, product)
+    return filter(readdir(bindir)) do f
+        endswith(lowercase(f), ".dll") && isfile(joinpath(bindir, f)) &&
+            lowercase(f) != lowercase(basename(product))
+    end
 end
 
 """
@@ -240,9 +236,7 @@ function privatize_libjulia_windows!(recipe::BundleRecipe, salt::String)
         # An executable needs no manifest: its own directory is the first place its process
         # looks for DLLs, and no other runtime is loaded ahead of it.
         if recipe.link_recipe.image_recipe.output_type != "--output-exe"
-            # libLLVM must be redirected too (see `present_libllvm_dlls`), but stays out of
-            # `dll_names`: `fix_libjulia_libpath!` rewrites only `libjulia*` dep-list entries.
-            inject_private_manifest!(product, vcat(dll_names, present_libllvm_dlls(bindir)), salt)
+            inject_private_manifest!(product, present_bundled_dlls(bindir, product), salt)
         end
         fix_libjulia_libpath!(libjulia, dll_names, salt)
     catch e
