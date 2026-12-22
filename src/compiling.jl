@@ -257,6 +257,9 @@ function compile_products(recipe::ImageRecipe)
     if recipe.export_abi !== nothing
         cmd = `$cmd --export-abi $(recipe.export_abi)`
     end
+    if recipe.collect_hook !== nothing
+        cmd = `$cmd --collect-hook $(abspath(recipe.collect_hook))`
+    end
 
     # Threading
     cmd = addenv(cmd, env_overrides...)

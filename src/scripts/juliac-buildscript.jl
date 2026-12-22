@@ -41,13 +41,14 @@ ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, u
 #   --scripts-dir <path>         : Directory containing build helper scripts.
 #   --export-abi <path>          : Emit JSON ABI spec
 #   --trim=<mode>                : One of: no | safe | unsafe | unsafe-warn. Trims the image.
-source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode = let
+source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook = let
     source_path = ""
     output_type = ""
     add_ccallables = false
     use_loaded_libs = false
     scripts_dir = abspath(dirname(PROGRAM_FILE))
     export_abi = nothing
+    collect_hook = nothing
     # Julia versions that write the image at exit take `--trim` themselves
     trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : TRIM_NO
     it = Iterators.Stateful(ARGS)
@@ -72,6 +73,9 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
             use_loaded_libs = true
         elseif arg == "--export-abi"
             export_abi = popfirst!(it)
+        elseif arg == "--collect-hook"
+            isempty(it) && error("--collect-hook requires a file")
+            collect_hook = popfirst!(it)
         elseif startswith(arg, "--trim=")
             mode = split(arg, "=", limit=2)[2]
             trim_mode = mode == "no" ? TRIM_NO :
@@ -82,7 +86,7 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
         end
     end
     source_path == "" && error("Missing required --source <path>")
-    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode)
+    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook)
 end
 
 # Load user code
@@ -169,6 +173,40 @@ if export_abi !== nothing
     Core.@latestworld
     open(export_abi, "w") do io
         write_abi_metadata(io)
+    end
+end
+
+if collect_hook !== nothing
+    HAS_IMAGE_EMISSION_API || error("--collect-hook requires Julia's image emission API (Julia 1.14+)")
+    # Include inline modules as well as packages, without following imported bindings.
+    function hook_init_modules()
+        seen = Set{Module}()
+        function visit(m)
+            m in seen && return
+            push!(seen, m)
+            for n in names(m; all=true, imported=false)
+                isdefined(m, n) && !Base.isdeprecated(m, n) || continue
+                v = getglobal(m, n)
+                v isa Module && parentmodule(v) === m && visit(v)
+            end
+        end
+        foreach(visit, [Main; Base.loaded_modules_array()])
+        return Set(m for m in seen if isdefined(m, :__init__))
+    end
+    initial_modules = hook_init_modules()
+    cmethods = Method[]
+    Base.Compiler.visit(m -> (isdefined(m, :ccallable) && push!(cmethods, m); true), Core.methodtable)
+    hook = Base.include(Main, collect_hook)
+    for pass in 1:4
+        world = Base.get_world_counter()
+        code = Base.Compiler.collect_and_infer_code(UInt[world]; trim=trim_mode != TRIM_NO, compile_all=false)
+        again = Base.invokelatest(hook, code)::Bool
+        added = setdiff(Base.invokelatest(hook_init_modules), initial_modules)
+        isempty(added) || error("Collection hook added modules with __init__: $(join(string.(collect(added)), ", ")). Do that work in a subprocess.")
+        any(m -> Base._which(m.sig; world=Base.get_world_counter()).method !== m, cmethods) &&
+            error("Collection hook replaced an @ccallable method; keep C entry methods unchanged.")
+        again || break
+        pass == 4 && error("Collection hook requested another collection after 4 passes")
     end
 end
 
