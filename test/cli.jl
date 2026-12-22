@@ -240,11 +240,13 @@ end
         "--output-exe", "app",
         "--project", TEST_PROJ,
         "--trim=safe",
+        "--cpu-target", "generic",
         TEST_SRC,
         "--bundle",
         "--verbose",
     ]
     img, link, bun = JuliaC._parse_cli_args(args)
+    @test img.cpu_target == "generic"
     @test img.output_type == "--output-exe"
     @test img.project == TEST_PROJ
     @test img.trim_mode == "safe"
@@ -261,10 +263,12 @@ end
         "--compile-ccallable",
         "--experimental",
         "--trim",
+        "--cpu-target=generic;haswell,clone_all",
         TEST_LIB_SRC,
         "--bundle", outdir,
     ]
     img2, link2, bun2 = JuliaC._parse_cli_args(args2)
+    @test img2.cpu_target == "generic;haswell,clone_all"
     @test img2.output_type == "--output-lib"
     @test img2.add_ccallables
     @test "--experimental" in img2.julia_args
@@ -282,6 +286,10 @@ end
         "--verbose",
     ]
     img3, link3, bun3 = JuliaC._parse_cli_args(args3)
+    @test img3.cpu_target === nothing
+    for bad in (["--cpu-target"], ["--cpu-target="], ["--cpu-target", "--trim"])
+        @test_throws ErrorException JuliaC._parse_cli_args(vcat(args3, bad))
+    end
     @test img3.output_type == "--output-exe"
     @test link3.rpath == JuliaC.RPATH_JULIA  # Should use @julia when not bundling
     @test bun3.output_dir === nothing  # No bundling
@@ -412,20 +420,17 @@ end
 # Simulate the Pkg-app shim env by running `julia -m JuliaC` with
 # JULIA_LOAD_PATH pointing at a JuliaC-containing project, the way the shim does.
 @testset "Pkg app JULIA_LOAD_PATH isolation (#106)" begin
-    projectroot = mktempdir()
-    setup = """
-    using Pkg
-    Pkg.develop(path=$(repr(ROOT)))
-    Pkg.instantiate()
-    """
-    @test success(`$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(projectroot) -e $setup`)
+    # The project these tests run in contains JuliaC. A new project would resolve the newest
+    # release of every dependency instead of the versions the caller chose.
+    projectroot = dirname(ROOT)
 
     outdir = mktempdir()
     exename = "app_pkgapp"
     cmd = addenv(
-        `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(projectroot) -m JuliaC
+        `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$(ROOT) -m JuliaC
          --output-exe $exename $(TEST_PROJ) --bundle $outdir --quiet`,
         "JULIA_LOAD_PATH" => projectroot * "/",
+        "JULIA_CPU_TARGET" => NOTRIM_CPU_TARGET,
     )
     @test success(cmd)
     actual_exe = Sys.iswindows() ? joinpath(outdir, "bin", exename * ".exe") : joinpath(outdir, "bin", exename)
@@ -495,11 +500,19 @@ if Sys.isunix()
         #   https://github.com/JuliaLang/Pkg.jl/issues/4697
         #
         # FIXME: Delete this workaround once that bug is fixed.
-        pkgsrc = _writable_pkg_copy(ROOT)
+        pkgsrc = _writable_pkg_copy(pkgdir(JuliaC))
+        # Start from the manifest these tests run with, so that the dependencies keep the
+        # versions the caller chose instead of resolving to the newest releases.
+        manifest = Base.project_file_manifest_path(ROOT)
+        if manifest !== nothing && isfile(manifest)
+            cp(manifest, joinpath(pkgsrc, "Manifest.toml"))
+            chmod(joinpath(pkgsrc, "Manifest.toml"), 0o644)
+        end
         depot_path = join([depot; Base.DEPOT_PATH], sep)
         install_script = """
         using Pkg
         Pkg.activate($(repr(pkgsrc)))
+        Pkg.resolve()
         Pkg.instantiate()
         Pkg.Apps.develop(; path=$(repr(pkgsrc)))
         """
@@ -515,6 +528,7 @@ if Sys.isunix()
         build_cmd = addenv(
             `$shim --output-exe $exename $(TEST_PROJ) --bundle $outdir --quiet`,
             "PATH" => bindir * sep * ENV["PATH"],
+            "JULIA_CPU_TARGET" => NOTRIM_CPU_TARGET,
         )
         @test success(build_cmd)
         actual_exe = joinpath(outdir, "bin", exename)
@@ -536,9 +550,7 @@ if Sys.islinux()
         math_proj = abspath(joinpath(@__DIR__, "MathApp"))
         outdir = mktempdir()
         # Force generic CPU target to trigger libm symbol references
-        withenv("JULIA_CPU_TARGET" => "generic") do
-            run_juliac_cli(["--output-exe", "mathapp", "--trim", math_proj, "--bundle", outdir])
-        end
+        run_juliac_cli(["--output-exe", "mathapp", "--trim", "--cpu-target", "generic", math_proj, "--bundle", outdir])
         actual_exe = joinpath(outdir, "bin", "mathapp")
         @test isfile(actual_exe)
         output = read(`$actual_exe 1.0`, String)

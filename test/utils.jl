@@ -31,3 +31,5 @@ function load_in_julia_process(product)
     end
     return (; proc, output, dirs_by_dll)
 end
+# notrim takes a while so only build one target
+const NOTRIM_CPU_TARGET = "generic"

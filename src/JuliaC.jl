@@ -99,10 +99,19 @@ function _print_usage(io::IO=stdout)
     println(io, "  --output-o <path>           Output object archive (default for linking)")
     println(io, "  --output-bc <path>          Output LLVM bitcode archive")
     println(io, "  --project <path>            Project to instantiate/precompile")
+    println(io, "  --cpu-target <target>       CPU target or list of targets to compile for.")
+    println(io, "                              Overrides JULIA_CPU_TARGET.")
     println(io, "  --bundle <dir>              Bundle libjulia, stdlibs, and artifacts")
     println(io, "  --bundle-lazy-artifacts     Also bundle lazy artifacts (off by default)")
     println(io, "  --privatize[=<salt>]        Privatize bundled libjulia, optionally with an explicit salt")
-    println(io, "  --trim[=mode]               Strip IR/metadata (e.g. --trim=safe)")
+    println(io, "  --trim={no*|safe|unsafe|unsafe-warn}")
+    println(io, "                              Build a sysimage including only code provably")
+    println(io, "                              reachable from methods marked by calling")
+    println(io, "                              `entrypoint`. In unsafe mode, the resulting binary")
+    println(io, "                              might be missing needed code and can throw errors.")
+    println(io, "                              With unsafe-warn warnings will be printed for")
+    println(io, "                              dynamic call sites that might lead to such errors.")
+    println(io, "                              In safe mode compile-time errors are given instead.")
     println(io, "  --compile-ccallable         Export ccallable entrypoints")
     println(io, "  --jl-option <key=value>     Set a Julia option using CLI syntax (supported: handle-signals=[yes/no], threads=[N])")
     println(io, "  --export-abi <file>         Emit type / function information for the ABI (in JSON format)")
@@ -175,6 +184,16 @@ function _parse_cli_args(args::Vector{String})
                 i += 1
             end
             image_recipe.project = proj
+        elseif arg == "--cpu-target" || startswith(arg, "--cpu-target=")
+            if occursin('=', arg)
+                target = String(split(arg, '='; limit=2)[2])
+            else
+                (i == length(args) || startswith(args[i+1], '-')) && error("--cpu-target requires an argument")
+                target = args[i+1]
+                i += 1
+            end
+            isempty(target) && error("--cpu-target requires an argument")
+            image_recipe.cpu_target = target
         elseif arg == "--bundle"
             bundle_specified = true
             if i < length(args) && (length(args[i+1]) == 0 || args[i+1][1] != '-')

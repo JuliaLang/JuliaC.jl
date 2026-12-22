@@ -174,15 +174,14 @@ for s in [:searchsortedfirst, :searchsortedlast, :searchsorted]
     end
 end
 @eval Base.GMP begin
-    function __init__()
+    # GMP's setup, without its version check
+    function _setup_gmp()
         try
             ccall((:__gmp_set_memory_functions, libgmp), Cvoid,
                 (Ptr{Cvoid},Ptr{Cvoid},Ptr{Cvoid}),
                 cglobal(:jl_gc_counted_malloc),
                 cglobal(:jl_gc_counted_realloc_with_old_size),
                 cglobal(:jl_gc_counted_free_with_size))
-            ZERO.alloc, ZERO.size, ZERO.d = 0, 0, C_NULL
-            ONE.alloc, ONE.size, ONE.d = 1, 1, pointer(_ONE)
         catch ex
             Base.showerror_nostdio(ex, "WARNING: Error during initialization of module GMP")
         end
@@ -197,6 +196,18 @@ end
             if !(ex isa ErrorException)
                 rethrow()
             end
+        end
+        return nothing
+    end
+
+    if isdefined(@__MODULE__, :GMPOnLoad)
+        # GMP is set up when `libgmp` is first loaded
+        (::GMPOnLoad)() = _setup_gmp()
+    else
+        function __init__()
+            _setup_gmp()
+            ZERO.alloc, ZERO.size, ZERO.d = 0, 0, C_NULL
+            ONE.alloc, ONE.size, ONE.d = 1, 1, pointer(_ONE)
         end
     end
 end

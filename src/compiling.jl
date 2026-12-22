@@ -137,9 +137,8 @@ function compile_products(recipe::ImageRecipe)
     if is_trim_enabled(recipe)
         push!(strip_args, "--strip-ir")
         push!(strip_args, "--strip-metadata")
-        # Detect trim support on 1.12 prereleases as well
-        supports_trim = (VERSION.major > 1 || VERSION.minor >= 12) || (:trim in fieldnames(typeof(Base.JLOptions())))
-        if supports_trim && recipe.trim_mode !== nothing
+        # Julia versions that write the image at exit take `--trim` themselves
+        if :trim in fieldnames(typeof(Base.JLOptions()))
             # On 1.12 prereleases, --trim requires --experimental; harmless on stable
             push!(strip_args, "--experimental")
             push!(strip_args, "--trim=$(recipe.trim_mode)")
@@ -179,7 +178,8 @@ function compile_products(recipe::ImageRecipe)
     # This avoids failures when the project dir is read-only (e.g. installed packages).
     # project_arg may be a Project.toml path (from Base.active_project()) or a directory.
     project_dir = isdir(project_arg) ? project_arg : dirname(project_arg)
-    tmp_project = mktempdir()
+    # Use the realpath so `Pkg.precompile` caches match (JuliaLang/julia#65405)
+    tmp_project = realpath(mktempdir())
     for f in readdir(project_dir)
         src = joinpath(project_dir, f)
         dst = joinpath(tmp_project, f)
@@ -201,7 +201,10 @@ function compile_products(recipe::ImageRecipe)
     # Always clear JULIA_LOAD_PATH to prevent parent environment leakage
     # (e.g. when JuliaC is invoked as a Pkg app, the shim sets JULIA_LOAD_PATH
     # to JuliaC's own project, which would break user project compilation — #106/#124).
-    env_overrides = Dict{String,Any}("JULIA_LOAD_PATH" => nothing)
+    # Pass the selected CPU target to every subprocess. An inherited
+    # `JULIA_CPU_TARGET` must not override `recipe.cpu_target`.
+    env_overrides = Dict{String,Any}("JULIA_LOAD_PATH" => nothing,
+                                     "JULIA_CPU_TARGET" => recipe.cpu_target)
 
     if is_trim_enabled(recipe)
         # Inject the HostCPUFeatures `freeze_cpu_target` preference directly into the
@@ -218,7 +221,7 @@ function compile_products(recipe::ImageRecipe)
 
     jit_target = recipe.cpu_target === nothing ? nothing : first_cpu_target(recipe.cpu_target)
     inst_cmd = addenv(`$(build_julia_cmd(cpu_target=jit_target)) --project=$project_arg -e "using Pkg; Pkg.instantiate(); Pkg.precompile()"`,
-                      env_overrides..., "JULIA_CPU_TARGET" => recipe.cpu_target)
+                      env_overrides...)
     recipe.verbose && println("Running: $inst_cmd")
     precompile_time = time_ns()
     if !run_with_suppressed_output(inst_cmd; quiet=recipe.quiet)
@@ -242,6 +245,9 @@ function compile_products(recipe::ImageRecipe)
         cmd = `$cmd $a`
     end
     cmd = `$cmd $(joinpath(JuliaC.SCRIPTS_DIR, "juliac-buildscript.jl")) --scripts-dir $(JuliaC.SCRIPTS_DIR) --source $(abspath(recipe.file)) $(recipe.output_type)`
+    if is_trim_enabled(recipe)
+        cmd = `$cmd --trim=$(recipe.trim_mode)`
+    end
     if recipe.add_ccallables
         cmd = `$cmd --compile-ccallable`
     end

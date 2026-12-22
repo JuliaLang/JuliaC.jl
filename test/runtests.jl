@@ -3,7 +3,7 @@ using JuliaC
 using Libdl
 using LIEF_Patchelf_jll
 
-const ROOT = abspath(joinpath(@__DIR__, ".."))
+const ROOT = Base.active_project()
 const TEST_PROJ = abspath(joinpath(@__DIR__, "AppProject"))
 const TEST_SRC = joinpath(TEST_PROJ, "src", "test.jl")
 const TEST_LIB_PROJ = abspath(joinpath(@__DIR__, "lib_project"))

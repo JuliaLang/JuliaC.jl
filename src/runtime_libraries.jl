@@ -31,8 +31,19 @@ end
 Paths of the shared libraries that `stdlib` (e.g. `OpenBLAS_jll`) ships inside the Julia
 installation rather than as an artifact. Requires Julia 1.14.
 """
-stdlib_libraries(stdlib::AbstractString) =
-    Base.Linking.library_files(get(Vector{String}, PackageCompiler.jll_mapping, stdlib))
+function stdlib_libraries(stdlib::AbstractString)
+    # PackageCompiler 2.4.6 asks the JLL for its libraries; older versions have a table
+    if isdefined(PackageCompiler, :stdlib_jll_files)
+        endswith(stdlib, "_jll") || return String[]
+        # on Windows the DLLs are in `Sys.BINDIR`, not the private libdir
+        for dir in Base.Linking.library_dirs()
+            files = PackageCompiler.stdlib_jll_files(String(stdlib), dir)
+            isempty(files) || return files
+        end
+        return String[]
+    end
+    return Base.Linking.library_files(get(Vector{String}, PackageCompiler.jll_mapping, stdlib))
+end
 
 """
     bundle_libraries(recipe::BundleRecipe, stdlibs) -> PackageCompiler.BundledLibraries
@@ -48,7 +59,8 @@ function bundle_libraries(recipe::BundleRecipe, stdlibs)
     base_dests = _install_libraries(recipe, runtime_libraries(; codegen))
     stdlib_dests = Pair{String, Vector{String}}[]
     for stdlib in stdlibs
-        dests = _install_libraries(recipe, stdlib_libraries(stdlib))
+        # the runtime already needs some of them, e.g. `libgmp` of `GMP_jll`
+        dests = setdiff!(_install_libraries(recipe, stdlib_libraries(stdlib)), base_dests)
         isempty(dests) || push!(stdlib_dests, stdlib => dests)
     end
     return PackageCompiler.BundledLibraries(base_dests, stdlib_dests)

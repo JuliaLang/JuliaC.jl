@@ -23,18 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         version: [ '1' , 'pre', 'nightly']
-        os: [ ubuntu-latest, windows-latest, macos-15-intel]
-        arch: [ x64 ]
+        os: [ ubuntu-latest, ubuntu-26.04-arm, windows-latest, macos-15-intel, macos-latest ]
+        arch: [ default ]
         include:
-          - os: macos-latest
-            arch: aarch64
-            version: '1'
-          - os: macos-latest
-            arch: aarch64
-            version: 'pre'
-          - os: macos-latest
-            arch: aarch64
-            version: 'nightly'
           - os: ubuntu-latest
             arch: x86
             version: '1'
@@ -58,6 +49,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-multilib
+          # gcc-multilib brings x32 libraries, whose libstdc++ the probe of Julia 1.13 picks but
+          # cannot load (fixed in JuliaLang/julia#65018); use the libstdc++ that Julia bundles
+          echo "JULIA_PROBE_LIBSTDCXX=0" >> "$GITHUB_ENV"
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
