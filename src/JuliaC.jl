@@ -6,6 +6,7 @@ using PackageCompiler
 using LazyArtifacts
 using RelocatableFolders
 using Preferences
+using Serialization
 
 @static if VERSION >= v"1.12.0-rc1"
 
@@ -33,7 +34,7 @@ Base.@kwdef mutable struct ImageRecipe
     cflags::Vector{String} = String[]
     extra_objects::Vector{String} = String[]
     export_abi::Union{String, Nothing} = nothing
-    collect_hook::Union{String, Nothing} = nothing
+    collect_hook::Union{Function, Nothing} = nothing
     # Julia CLI option overrides applied via jl_parse_opts in a constructor before jl_init.
     # Keys and values use Julia CLI syntax (e.g. "handle-signals" => "no", "threads" => "1").
     # Auto-populated with safe defaults for --output-lib.
@@ -115,7 +116,6 @@ function _print_usage(io::IO=stdout)
     println(io, "  --compile-ccallable         Export ccallable entrypoints")
     println(io, "  --jl-option <key=value>     Set a Julia option using CLI syntax (supported: handle-signals=[yes/no], threads=[N])")
     println(io, "  --export-abi <file>         Emit type / function information for the ABI (in JSON format)")
-    println(io, "  --collect-hook <file>       Experimental code collection hook")
     println(io, "  --experimental              Forwarded to Julia (needed for --trim)")
     println(io, "  --verbose                   Print commands and timings")
     println(io, "  --quiet                     Suppress build output unless a step fails")
@@ -175,10 +175,6 @@ function _parse_cli_args(args::Vector{String})
         elseif arg == "--export-abi"
             i == length(args) && error("--export-abi requires an argument")
             image_recipe.export_abi = args[i+1]
-            i += 1
-        elseif arg == "--collect-hook"
-            i == length(args) && error("--collect-hook requires a file")
-            image_recipe.collect_hook = args[i+1]
             i += 1
         elseif startswith(arg, "--project")
             if occursin('=', arg)

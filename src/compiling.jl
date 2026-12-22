@@ -132,6 +132,19 @@ function first_cpu_target(cpu_target::AbstractString)
 end
 
 function compile_products(recipe::ImageRecipe)
+    hook_input = nothing
+    if recipe.collect_hook !== nothing
+        isdefined(Base.Compiler, :write_image!) || error("collect_hook requires Julia 1.14+ (image emission API)")
+        is_trim_enabled(recipe) || error("collect_hook requires trimming; use trim_mode=\"safe\"")
+        f = recipe.collect_hook
+        if parentmodule(f) === Main && isdefined(Main, nameof(f)) && getglobal(Main, nameof(f)) === f
+            error("collect_hook cannot be a named function in Main; use an anonymous function or put it in a package")
+        end
+        hook_input = IOBuffer()
+        serialize(hook_input, string(parentmodule(f)))
+        serialize(hook_input, f)
+        seekstart(hook_input)
+    end
     # Only strip IR / metadata if not `--trim=no`
     strip_args = String[]
     if is_trim_enabled(recipe)
@@ -258,12 +271,15 @@ function compile_products(recipe::ImageRecipe)
         cmd = `$cmd --export-abi $(recipe.export_abi)`
     end
     if recipe.collect_hook !== nothing
-        cmd = `$cmd --collect-hook $(abspath(recipe.collect_hook))`
+        cmd = `$cmd --collect-hook-stdin`
     end
+
+    recipe.verbose && (cmd = `$cmd --verbose`)
 
     # Threading
     cmd = addenv(cmd, env_overrides...)
     recipe.verbose && println("Running: $cmd")
+    hook_input === nothing || (cmd = pipeline(cmd; stdin=hook_input))
     # Show a spinner while the compiler runs (suppressed in quiet mode)
     (spinner_done, spinner_task) = if recipe.quiet
         (nothing, nothing)

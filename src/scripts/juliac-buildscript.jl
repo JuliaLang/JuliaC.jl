@@ -40,7 +40,8 @@ ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, u
 #   --use-loaded-libs            : Enable Libdl.dlopen override to reuse existing loads.
 #   --scripts-dir <path>         : Directory containing build helper scripts.
 #   --export-abi <path>          : Emit JSON ABI spec
-#   --collect-hook <path>        : Experimental collection hook (requires trimming and Julia 1.14+).
+#   --collect-hook-stdin         : Internal serialized API hook transport.
+#   --verbose                    : Report discovered collection hooks.
 #   --trim=<mode>                : One of: no | safe | unsafe | unsafe-warn. Trims the image.
 source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook = let
     source_path = ""
@@ -49,7 +50,8 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
     use_loaded_libs = false
     scripts_dir = abspath(dirname(PROGRAM_FILE))
     export_abi = nothing
-    collect_hook = nothing
+    collect_hook = false
+    verbose = false
     # Julia versions that write the image at exit take `--trim` themselves
     trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : TRIM_NO
     it = Iterators.Stateful(ARGS)
@@ -74,9 +76,10 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
             use_loaded_libs = true
         elseif arg == "--export-abi"
             export_abi = popfirst!(it)
-        elseif arg == "--collect-hook"
-            isempty(it) && error("--collect-hook requires a file")
-            collect_hook = popfirst!(it)
+        elseif arg == "--collect-hook-stdin"
+            collect_hook = true
+        elseif arg == "--verbose"
+            verbose = true
         elseif startswith(arg, "--trim=")
             mode = split(arg, "=", limit=2)[2]
             trim_mode = mode == "no" ? TRIM_NO :
@@ -87,7 +90,7 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
         end
     end
     source_path == "" && error("Missing required --source <path>")
-    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook)
+    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, (stdin=collect_hook, verbose=verbose))
 end
 
 # Load user code
@@ -177,29 +180,69 @@ if export_abi !== nothing
     end
 end
 
-if collect_hook !== nothing
-    HAS_IMAGE_EMISSION_API || error("--collect-hook requires Julia's image emission API (Julia 1.14+)")
-    trim_mode != TRIM_NO || error("--collect-hook requires trimming; use --trim=safe")
-    let
+collect_hook.stdin && !HAS_IMAGE_EMISSION_API && error("collect_hook requires Julia 1.14+ (image emission API)")
+collect_hook.stdin && trim_mode == TRIM_NO && error("collect_hook requires trimming; use --trim=safe")
+if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
+    let hooks = Pair{String,Any}[], seen = Set{Module}(), verbose = collect_hook.verbose
+        function visit(m)
+            m in seen && return
+            push!(seen, m)
+            name = :__collect_hook__
+            if isdefined(m, name) && !Base.isdeprecated(m, name) && Base.binding_module(m, name) === m
+                f = getglobal(m, name)
+                f isa Function && parentmodule(f) === m || error("Collection hook from $m must be a function defined in that module")
+                push!(hooks, string(m) => f)
+            end
+            for n in names(m; all=true, imported=false)
+                isdefined(m, n) && !Base.isdeprecated(m, n) || continue
+                v = getglobal(m, n)
+                v isa Module && parentmodule(v) === m && visit(v)
+            end
+        end
+        # Package load order includes extensions; owned submodules have sorted binding names.
+        foreach(m -> m === Main || visit(m), Base.loaded_modules_array())
+        visit(Main)
         # The modules whose `__init__` the image runs when it is loaded
         init_modules() = Set{Module}(m for m in ccall(:jl_image_init_order, Any, (Any,),
             ccall(:jl_image_worklist, Any, ()))::Vector{Any} if isdefined(m, :__init__))
-        dispatched(m) = (match = Base._which(m.sig; raise=false); match !== nothing && match.method === m)
-        initial = init_modules()
-        cmethods = Method[]  # the @ccallable methods registered as entry points
-        Base.Compiler.visit(m -> (isdefined(m, :ccallable) && dispatched(m) && push!(cmethods, m); true), Core.methodtable)
-        hook = Base.include(Main, collect_hook)
-        for pass in 1:4
-            # Each pass appends __init__ entries to the compiler's entry-point list; duplicates are harmless.
-            code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()];
-                                                        trim=trim_mode != TRIM_NO, compile_all=false)
-            again = Base.invokelatest(hook, code)::Bool
-            added = setdiff(Base.invokelatest(init_modules), initial)
-            isempty(added) || error("Collection hook added modules with __init__: $(join(added, ", ")). Do that work in a subprocess.")
-            all(m -> Base.invokelatest(dispatched, m), cmethods) ||
-                error("Collection hook replaced an @ccallable method; keep C entry methods unchanged.")
-            again || break
-            pass == 4 && error("Collection hook requested another collection after 4 passes")
+        initial = collect_hook.stdin || !isempty(hooks) ? init_modules() : Set{Module}()
+        if collect_hook.stdin
+            # Serialization has no initializer; require it without adding a binding in Main.
+            ser = Base.require(Base.PkgId(Base.UUID("9e88b42a-f829-5b0c-bbe9-9e923198166b"), "Serialization"))
+            label = Base.invokelatest(ser.deserialize, stdin)::String
+            try
+                hook = Base.invokelatest(ser.deserialize, stdin)
+                added = setdiff(Base.invokelatest(init_modules), initial)
+                isempty(added) || error("added modules with __init__: $(join(added, ", ")). Do that work in a subprocess.")
+                push!(hooks, label => hook)
+            catch e
+                error("Collection hook from $label could not be deserialized; load its package in the program: ", sprint(showerror, e))
+            end
+        end
+        if !isempty(hooks)
+            dispatched(m) = (match = Base._which(m.sig; raise=false); match !== nothing && match.method === m)
+            cmethods = Method[]  # only the currently dispatched C entry methods
+            Base.Compiler.visit(m -> (isdefined(m, :ccallable) && dispatched(m) && push!(cmethods, m); true), Core.methodtable)
+            verbose && foreach(h -> println("Collection hook: ", first(h), ".", nameof(last(h))), hooks)
+            for pass in 1:4
+                # Each pass appends __init__ entries to the compiler's entry-point list; duplicates are harmless.
+                code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()]; trim=true, compile_all=false)
+                again = false
+                for (label, hook) in hooks
+                    try
+                        requested = Base.invokelatest(hook, code)
+                        requested isa Bool || error("must return Bool")
+                        added = setdiff(Base.invokelatest(init_modules), initial)
+                        isempty(added) || error("added modules with __init__: $(join(added, ", ")). Do that work in a subprocess.")
+                        all(dispatched, cmethods) || error("replaced an @ccallable method; keep C entry methods unchanged.")
+                        requested && pass == 4 && error("requested another collection after 4 passes")
+                        again |= requested
+                    catch e
+                        error("Collection hook from $label failed: ", sprint(showerror, e))
+                    end
+                end
+                again || break
+            end
         end
     end
 end

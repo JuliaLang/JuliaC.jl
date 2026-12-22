@@ -71,7 +71,6 @@ julia --project -e "using JuliaC; JuliaC.main(ARGS)" -- \
   from the product and Julia versions. An explicit salt must match
   `[A-Za-z_][A-Za-z0-9_]*` and contain at most 8 characters.
 - `--trim[=mode]`: Enable code trimming (e.g. `--trim=safe`). Use `--trim=no` to disable.
-- `--collect-hook <file>`: Experimental collection hook (Julia 1.14+, requires `--trim`).
 - `--compile-ccallable`: Export `ccallable` entrypoints (see C-callable section).
 - `--experimental`: Forwarded to Julia; required for `--trim` on some builds.
 - `--verbose`: Print underlying commands and timing.
@@ -134,22 +133,44 @@ On certain builds, `--trim` requires `--experimental` (JuliaC will pass it throu
 
 If you pass `--compile-ccallable` (or set `ImageRecipe.add_ccallables = true`), JuliaC will export `ccallable` entrypoints discovered in your code. This is often used when building libraries intended to be called from C or other languages.
 
-Experimental: `--collect-hook <file>` (or `ImageRecipe.collect_hook`) requires Julia's
-image emission API (Julia 1.14+) and `--trim`. The file is evaluated in `Main`; its
-last expression must be a callable taking Julia's internal collected-code type
-(which may change) and returning `Bool`: `true` requests another collection,
-`false` finishes discovery. At most four passes run, before the normal final collection.
-For example, a hook can inspect marker specializations, compile images in a subprocess,
-and add methods returning those images. This also works for libraries with only
-`@ccallable` entry points and no `@main`. Hooks run before JuliaC's own trim overrides
-and entry points, so markers reachable only from those are not seen. A Julia subprocess
-must pass its own `-C` (e.g. `-C native`): `Base.julia_cmd()` inherits JuliaC's
-multi-target CPU setting.
+### Experimental collection hooks
 
-Hooks must not load or define modules with `__init__`; the build reports their names
-and fails, since those initializers would run in the final program. Do that work in
-a subprocess. Hooks must also keep registered `@ccallable` methods unchanged;
-replacing one fails the build because Julia can otherwise silently lose its C export.
+Collection hooks turn reachable marker specializations into prebuilt data, such as GPU kernels.
+A package or program opts in by defining `__collect_hook__(code)::Bool` in its own module;
+JuliaC discovers it automatically, including in package extensions, without a JuliaC dependency or `__init__`.
+The name follows Julia's initializer convention but is specific to code collection.
+Build scripts can also supply a function, run after the automatic hooks:
+
+```julia
+hook = let seen = Set()
+    code -> false # inspect code.codeinfos and add methods here
+end
+img = ImageRecipe(file="library.jl", output_type="--output-lib",
+                  trim_mode="safe", collect_hook=hook)
+compile_products(img)
+```
+
+1. Collect reachable code.
+2. Call each hook in package load order, then program modules, then the explicit hook.
+3. Collect again if any hook returns `true`, for at most four passes.
+4. Perform JuliaC's normal final collection and emit the image.
+
+- Automatic hooks run only with trimming on Julia 1.14+; otherwise they are ignored.
+  An explicit hook requires both. There is no command-line hook option.
+- The argument is Julia's internal collected-code type and may change. Hooks run before
+  JuliaC's trim overrides and entry points, so markers reachable only from those are not seen.
+- Hooks and their helpers are build-time code, not image entry points. They must not add
+  modules with `__init__` or replace registered `@ccallable` methods; use a subprocess for compiler setup.
+- Explicit hooks may be Main closures (with ordinary captured values) or functions from
+  packages already loaded by the program; named functions in the caller's Main are unsupported.
+  Captured state persists between passes in the build process; changes are not visible to the caller.
+- A Julia subprocess must pass its own `-C` (e.g. `-C native`), since `Base.julia_cmd()`
+  inherits JuliaC's multi-target CPU setting.
+
+See the [complete automatic-hook example](examples/collect_hook/build.jl): a tiny local
+package compiles two marker targets to host assembly in subprocesses, then a C driver
+reads that prebuilt data from a library with only C-callable entry points.
+Run `julia --project examples/collect_hook/build.jl` from a JuliaC environment.
 
 ### Platform notes
 
