@@ -60,10 +60,15 @@ plat_set_library_id!(::MacOSPlatform, libpath::String, new_id::String) = install
 plat_install_name_change!(::MacOSPlatform, binpath::String, old::String, new::String) = install_name_change!(binpath, old, new)
 plat_get_deps(::MacOSPlatform, bin::String) = get_dependencies_macos(bin)
 
+function _macos_tool(name::AbstractString; sysdir::AbstractString="/usr/bin", which=Sys.which)
+    syspath = joinpath(sysdir, name)
+    return (isfile(syspath) && (!Sys.isunix() || Sys.isexecutable(syspath))) ? syspath : which(name)
+end
+
 function _codesign_bundle!(recipe::BundleRecipe)
     quiet = recipe.link_recipe.image_recipe.quiet
-    cs = Sys.which("codesign")
-    xattr = Sys.which("xattr")
+    cs = _macos_tool("codesign")
+    xattr = _macos_tool("xattr")
     cs === nothing && return
     libroot = joinpath(recipe.output_dir, recipe.libdir)
     to_sign = String[]
