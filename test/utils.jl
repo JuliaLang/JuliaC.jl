@@ -42,11 +42,53 @@ function load_in_c_process(product)
         gcc = JuliaC.mingw_tool("gcc.exe")
         compile = `$gcc -static-libgcc -o $host $(joinpath(@__DIR__, "c", "loadlibrary.c"))`
         run(addenv(compile, "PATH" => ENV["PATH"] * ";" * JuliaC.mingw_bindir()))
-        cmd = Cmd(`$host $(abspath(product))`; dir)
-        cmd = addenv(cmd, "PATH" => joinpath(ENV["SystemRoot"], "System32"))
-        proc = run(cmd; wait=false)
-        timedwait(() -> process_exited(proc), 180) === :ok || kill(proc)
-        wait(proc)
-        @test success(proc)
+        function load(path, label)
+            cmd = Cmd(`$host $(abspath(path))`; dir)
+            cmd = addenv(cmd, "PATH" => joinpath(ENV["SystemRoot"], "System32"))
+            result = capture_c_host(cmd, dir, label)
+            @info "C host ($label), Julia $VERSION, $(Sys.ARCH)" exitcode=result.proc.exitcode timed_out=result.timed_out stdout=result.stdout stderr=result.stderr
+            return result
+        end
+
+        # Only change the manifest: use the same host, directory and runtime DLLs.
+        # Require a missing-module error, not just an arbitrary nonzero exit.
+        control = joinpath(dirname(product), "negative_" * basename(product))
+        objcopy = JuliaC.mingw_tool("objcopy.exe")
+        try
+            run(`$objcopy --remove-section .rsrc $product $control`)
+            narrow = filter(JuliaC.present_bundled_dlls(dirname(product), product)) do dll
+                startswith(lowercase(dll), "libjulia") || startswith(lowercase(dll), "libllvm")
+            end
+            JuliaC.inject_private_manifest!(control, narrow, "control")
+            negative = load(control, "libjulia and LLVM only")
+            @test !negative.timed_out
+            @test negative.proc.exitcode == 3
+            @test occursin("LoadLibrary failed: 126", negative.stderr)
+        finally
+            rm(control; force=true)
+        end
+
+        loaded = load(product, "all bundled DLLs")
+        @test !loaded.timed_out
+        @test success(loaded.proc)
+        @test occursin("HOST_OK", loaded.stdout)
     end
+end
+
+# Files capture both the C CRT and Julia's direct writes to Windows standard handles.
+# Separate files avoid pipe deadlocks, interleaving, and one stream overwriting the other.
+function capture_c_host(cmd, dir, label; timeout=180)
+    stdout_path = joinpath(dir, label * ".stdout")
+    stderr_path = joinpath(dir, label * ".stderr")
+    timed_out = false
+    proc = open(stdout_path, "w") do out
+        open(stderr_path, "w") do err
+            p = run(pipeline(cmd; stdout=out, stderr=err); wait=false)
+            timed_out = timedwait(() -> process_exited(p), timeout) !== :ok
+            timed_out && kill(p)
+            wait(p)
+            return p
+        end
+    end
+    return (; proc, timed_out, stdout=read(stdout_path, String), stderr=read(stderr_path, String))
 end

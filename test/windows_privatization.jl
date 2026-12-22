@@ -22,6 +22,18 @@
     @test_throws "could not locate" salted("libgcc_s_seh-1.dll:", String[])
 end
 
+@testset "C host output capture" begin
+    mktempdir() do dir
+        # Simulate termination inside the runtime, rather than a host return code.
+        script = "print(stdout, \"before load\\n\"); print(stderr, \"runtime error\\n\"); exit(1)"
+        result = capture_c_host(`$(Base.julia_cmd()) --startup-file=no -e $script`, dir, "capture")
+        @test !result.timed_out
+        @test result.proc.exitcode == 1
+        @test result.stdout == "before load\n"
+        @test result.stderr == "runtime error\n"
+    end
+end
+
 @testset "Windows manifest" begin
     dir = mktempdir()
     names = ["libjulia.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll",

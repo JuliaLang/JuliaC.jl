@@ -1,4 +1,4 @@
-# Windows privatization for libjulia: pin the built product to the `libjulia*.dll` copies
+# Windows privatization for libjulia: pin the built product to the runtime DLL copies
 # bundled beside it, with two PE-level edits driven directly from this file.
 #
 # 1. `inject_private_manifest!` gives the product an SxS private-assembly `RT_MANIFEST`
@@ -212,6 +212,8 @@ end
 
 # Include transitive runtime dependencies too: a non-Julia host does not have Julia's
 # bin directory on its DLL search path. Do not list the product as its own dependency.
+# libLLVM must also be private to avoid JuliaOJIT's duplicate registration abort
+# when sharing the host's LLVM module set (JuliaLang/julia#60988).
 function present_bundled_dlls(bindir, product)
     return filter(readdir(bindir)) do f
         endswith(lowercase(f), ".dll") && isfile(joinpath(bindir, f)) &&
@@ -240,7 +242,8 @@ function privatize_libjulia_windows!(recipe::BundleRecipe, salt::String)
         end
         fix_libjulia_libpath!(libjulia, dll_names, salt)
     catch e
-        error("Failed to privatize libjulia on Windows", e)
+        @error "Failed to privatize libjulia on Windows" exception=(e, catch_backtrace())
+        rethrow()
     end
     return nothing
 end
