@@ -142,6 +142,30 @@ end
             finally
                 popfirst!(LOAD_PATH)
             end
+            # JuliaC's trim overrides replace Markdown's `__init__` after the hook passes. The
+            # final collection must not compile the original, which fails trim verification.
+            # An entry point that the hook adds itself must stay, even for an `__init__` method.
+            write(source, """
+                using Markdown
+                module HookInit
+                    __init__() = nothing
+                    __init__(x::Int) = ccall(:puts, Cint, (Cstring,), "HOOK_ADDED_ENTRY_PAYLOAD")
+                end
+                function __collect_hook__(code)
+                    Base.Experimental.entrypoint(HookInit.__init__, (Int,))
+                    false
+                end
+                Base.@ccallable markdown_value()::Cint = 1
+                """)
+            img.collect_hook = nothing
+            built = try
+                compile_products(img)
+                true
+            catch
+                false
+            end
+            @test built
+            @test built && occursin("HOOK_ADDED_ENTRY_PAYLOAD", read(img.img_path, String))
             img.collect_hook = code -> false
             img.trim_mode = "no"
             @test_throws r"collect_hook requires trimming" compile_products(img)

@@ -223,9 +223,13 @@ if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
             cmethods = Method[]  # only the currently dispatched C entry methods
             Base.Compiler.visit(m -> (isdefined(m, :ccallable) && dispatched(m) && push!(cmethods, m); true), Core.methodtable)
             __juliac_report_hooks && foreach(h -> println("Collection hook: ", first(h)), hooks)
+            entrypoints = Base.Compiler._entrypoint_mis
             for pass in 1:4
-                # Each pass appends __init__ entries to the compiler's entry-point list; duplicates are harmless.
+                # Collecting adds every `__init__` to the entry points. Undo that: the trim overrides
+                # below replace some of those methods, and the final collection adds the current ones.
+                nentrypoints = length(entrypoints)
                 code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()]; trim=true, compile_all=false)
+                resize!(entrypoints, nentrypoints)
                 again = false
                 for (label, hook) in hooks
                     try
