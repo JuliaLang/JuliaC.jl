@@ -58,6 +58,15 @@ let
         @eval Pkg begin
             __init__() = rand() #TODO, methods that do nothing don't get codegened
         end
+        # Pkg's REPL mode, an extension that is loaded when a program loads both Pkg and REPL
+        # (e.g. Pkg through LazyArtifacts and REPL through InteractiveUtils): its `__init__`
+        # sets up the REPL mode
+        REPLExt = Base.get_extension(Pkg, :REPLExt)
+        if REPLExt !== nothing && isdefined(REPLExt, :__init__)
+            @eval REPLExt begin
+                __init__() = rand()
+            end
+        end
     end
 
     StyledStrings = find_loaded_root_module(Base.PkgId(

@@ -126,3 +126,35 @@ end
     @test output[1] == "Sum of copied values: 6.000000"
     @test output[2] == "Count of same vectors: 1"
 end
+
+@testset "Trimming: Pkg's REPL extension doesn't initialize" begin
+    # a program that loads Pkg and REPL also loads Pkg's REPLExt, whose `__init__` sets up
+    # the REPL mode; the trimmed program's overrides replace it (as Pkg's own `__init__`)
+    script = joinpath(pkgdir(JuliaC), "src", "scripts", "juliac-trim-stdlib.jl")
+    # loads `packages`, includes the overrides, and prints where REPLExt's `__init__` is
+    # defined, or "no REPLExt"
+    function overridden_init(packages)
+        code = """
+            using $packages
+            using Pkg: Pkg
+            ext = Base.get_extension(Pkg, :REPLExt)
+            include($(repr(script)))
+            print(ext === nothing ? "no REPLExt" : only(methods(ext.__init__)).file)
+            """
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`
+        output = IOBuffer()
+        ok = success(pipeline(cmd; stdout=output, stderr=output))
+        return ok, String(take!(output))
+    end
+    ok, out = overridden_init("Pkg, REPL")
+    @test ok
+    if out == "no REPLExt"
+        # Pkg has no REPL extension on this Julia version (e.g. 1.10); the overrides loaded
+        @test_skip endswith(out, "juliac-trim-stdlib.jl")
+    else
+        @test endswith(out, "juliac-trim-stdlib.jl")
+    end
+    # without REPL, there is no REPLExt to replace, and the overrides load too
+    ok, out = overridden_init("Pkg")
+    @test ok && out == "no REPLExt"
+end
