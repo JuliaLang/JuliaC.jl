@@ -1,4 +1,16 @@
 named_main_hook(code) = false
+struct MainCapture
+    value::Int
+end
+struct CallableHook end
+(::CallableHook)(code) = false
+module HookCaller
+    named(code) = false
+    anonymous() = code -> false
+    struct Capture
+        value::Int
+    end
+end
 
 @testset "Experimental collection hooks" begin
     if !isdefined(Base.Compiler, :write_image!)
@@ -7,10 +19,6 @@ named_main_hook(code) = false
     else
         include(joinpath(@__DIR__, "..", "examples", "collect_hook", "build.jl"))
         mktempdir() do dir
-            # This is the worked example itself, not a second implementation of its flow.
-            lib = build_example(joinpath(dir, "automatic"))
-            @test !occursin("HOOK_ONLY_PAYLOAD_should_be_trimmed", read(lib, String))
-
             project = joinpath(dir, "project")
             cp(joinpath(@__DIR__, "..", "examples", "collect_hook"), project)
             tools = joinpath(@__DIR__, "collect_hook_packages", "HookTools")
@@ -28,14 +36,21 @@ named_main_hook(code) = false
                 write(io, """
                     using HookTools, Mmap
                     verbose() = :user
+                    hook_only_helper() = "HOOK_ONLY_PAYLOAD_should_be_trimmed"
                     const program_passes = Ref(0)
                     function __collect_hook__(code)
+                        @assert !isempty(hook_only_helper())
                         program_passes[] += 1
                         @assert HookTools.passes[] == program_passes[]
                         @assert Base.get_extension(HookTools, :HookToolsExt).passes[] == program_passes[]
-                        @assert all(ci -> !(ci isa Core.CodeInstance) || ci.def.def.name ∉ (:__collect_hook__, :hook_only_helper, :named_hook), code.codeinfos)
+                        @assert all(ci -> !(ci isa Core.CodeInstance) || ci.def.def.name ∉ (:__collect_hook__, :hook_only_helper, :named_hook, :alias_hook), code.codeinfos)
                         false
                     end
+                    module AliasHook
+                        import ..HookTools
+                        const __collect_hook__ = HookTools.alias_hook
+                    end
+                    read(stdin, String) # Programs may consume stdin before hooks are loaded.
                     module ImportOnly
                         import HookTools: __collect_hook__
                     end
@@ -53,6 +68,7 @@ named_main_hook(code) = false
                     pass = getglobal(Main, :program_passes)[]
                     @assert pass == length(seen) + 1
                     @assert captured[:calls] == length(seen)
+                    @assert getglobal(Main, :HookTools).alias_passes[] == pass
                     push!(seen, pass)
                     captured[:calls] += 1
                     open(io -> println(io, pass), path, "a")
@@ -62,50 +78,91 @@ named_main_hook(code) = false
             img.quiet = false
             img.verbose = true
             logfile = joinpath(dir, "verbose.log")
+            temporary_files() = Set(filter(isfile, readdir(tempdir(); join=true)))
+            before_files = temporary_files()
             lib = open(logfile, "w") do io
                 redirect_stdout(io) do
                     build_example(joinpath(dir, "combined"), img)
                 end
             end
             output = read(logfile, String)
-            for label in ("PrebuiltDemo", "HookTools", "HookToolsExt", "Main")
-                @test occursin("Collection hook: $label", output)
+            for label in ("PrebuiltDemo", "HookTools", "HookToolsExt", "Main", "Main.AliasHook", "the function passed as collect_hook")
+                found = occursin("Collection hook: $label", output)
+                @test found
             end
-            @test !occursin("Collection hook: Main.ImportOnly", output)
+            imported_hook_called = occursin("Collection hook: Main.ImportOnly", output)
+            @test !imported_hook_called
+            payload_removed = temporary_files() == before_files
+            @test payload_removed
             img.quiet = true
             img.verbose = false
             @test readlines(path) == ["1", "2"]
             @test isempty(seen) && captured[:calls] == 0
             @test !occursin(path, read(lib, String))
-            @test !occursin("HOOK_ONLY_PAYLOAD_should_be_trimmed", read(lib, String))
+            image = read(lib, String)
+            @test !occursin("HOOK_ONLY_PAYLOAD_should_be_trimmed", image)
+            @test occursin("End function", image)
 
             # Serialization resolves a named package function against the program's loaded package.
             pushfirst!(LOAD_PATH, dirname(tools))
             try
                 toolsmod = Base.require(Main, :HookTools)
                 @test toolsmod.passes[] == 0
-                # Reuse the driver with simple exports; shipping a named function needs no
-                # second round of marker compilation, and its effect must be observable.
-                write(source, """
-                    using HookTools, Mmap
-                    Base.@ccallable square_code()::Cstring = pointer(HookTools.named_data())
-                    Base.@ccallable cube_code()::Cstring = pointer(HookTools.named_data())
-                    """)
+                write(source, "using HookTools, Mmap; Base.@ccallable named_value()::Cint = 42")
                 img.collect_hook = toolsmod.named_hook
-                build_example(joinpath(dir, "named"), img)
-                @test toolsmod.passes[] == 0 && Base.invokelatest(toolsmod.named_data) == ""
+                evidence = joinpath(dir, "named.txt")
+                withenv("JULIAC_HOOK_TEST_FILE" => evidence) do
+                    compile_products(img)
+                end
+                @test read(evidence, String) == "named package hook"
+                @test toolsmod.passes[] == 0
             finally
                 popfirst!(LOAD_PATH)
             end
             img.collect_hook = code -> false
             img.trim_mode = "no"
             @test_throws r"collect_hook requires trimming" compile_products(img)
-            @test_throws MethodError ImageRecipe(collect_hook="Tools.hook")
             img.trim_mode = "safe"
-            img.collect_hook = named_main_hook
-            @test_throws r"anonymous function or put it in a package" compile_products(img)
+            for bad in (CallableHook(), "Tools.hook", named_main_hook, HookCaller.named,
+                        HookCaller.anonymous(), let x=MainCapture(1); code -> x end,
+                        let x=Dict(:value => HookCaller.Capture(1)); code -> x end,
+                        let x=MainCapture[]; code -> x end,
+                        let x=MainCapture; code -> x end)
+                img.collect_hook = bad
+                @test_throws r"the function passed as collect_hook.*Main" compile_products(img)
+            end
+            # Large captures must not mask a failure before the program reads its hook.
+            write(source, "error(\"program load failure before hook\")")
+            img.collect_hook = let bytes=fill(UInt8(1), 8 * 1024^2); code -> isempty(bytes) end
+            before_files = temporary_files()
+            load_log = joinpath(dir, "load-error.log")
+            err = open(load_log, "w") do io
+                redirect_stderr(io) do
+                    try
+                        compile_products(img)
+                    catch e
+                        e
+                    end
+                end
+            end
+            @test err isa ErrorException
+            own_error = occursin("program load failure before hook", read(load_log, String))
+            @test own_error
+            payload_removed = temporary_files() == before_files
+            @test payload_removed
 
             buildscript = joinpath(JuliaC.SCRIPTS_DIR, "juliac-buildscript.jl")
+            write(source, "Base.@ccallable hook_value()::Cint = 1")
+            payload = joinpath(dir, "unsupported.bin")
+            JuliaC.serialize(payload, let x=HookCaller.Capture(1); code -> x end)
+            log = IOBuffer()
+            cmd = `$(Base.julia_cmd()) --startup-file=no --output-o=$(joinpath(dir, "bad.o")) --output-incremental=no $buildscript --source $source --output-lib --compile-ccallable --trim=safe --collect-hook-file $payload`
+            @test !success(pipeline(cmd; stdout=log, stderr=log))
+            output = String(take!(log))
+            described = occursin("the function passed as collect_hook", output) && occursin("Main names and types", output)
+            misleading = occursin("load its package in the program", output)
+            @test described && !misleading
+
             for (body, message) in (
                 ("Core.eval(Main, :(module HookOnly; __init__() = nothing; end)); false", "HookOnly"),
                 ("Core.eval(Module(), :(module InAnon; __init__() = nothing; end)); false", "InAnon"),
@@ -146,8 +203,10 @@ named_main_hook(code) = false
             # Stop before the trim overrides: only discovery should execute in this probe.
             probe = "include_string(Main, first(split(read(ARGS[1], String), \"\\n# Run the verifier\"; limit=2)), ARGS[1])"
             probe_cmd = `$(Base.julia_cmd()) --startup-file=no -e $probe $buildscript --source $source --output-lib --trim=safe --verbose`
-            @test success(pipeline(probe_cmd; stdout=log, stderr=log))
-            @test !occursin("Collection hook:", String(take!(log)))
+            ok = success(pipeline(probe_cmd; stdout=log, stderr=log))
+            @test ok
+            any_hook = occursin("Collection hook:", String(take!(log)))
+            @test !any_hook
         end
     end
 end

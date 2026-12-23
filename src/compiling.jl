@@ -131,19 +131,43 @@ function first_cpu_target(cpu_target::AbstractString)
     return join([first(tokens); filter(!is_cpu_target_directive, tokens[2:end])], ',')
 end
 
-function compile_products(recipe::ImageRecipe)
-    hook_input = nothing
-    if recipe.collect_hook !== nothing
-        isdefined(Base.Compiler, :write_image!) || error("collect_hook requires Julia 1.14+ (image emission API)")
-        is_trim_enabled(recipe) || error("collect_hook requires trimming; use trim_mode=\"safe\"")
-        f = recipe.collect_hook
-        if parentmodule(f) === Main && isdefined(Main, nameof(f)) && getglobal(Main, nameof(f)) === f
-            error("collect_hook cannot be a named function in Main; use an anonymous function or put it in a package")
+function validate_collect_hook(f)
+    message = "the function passed as collect_hook must be a package function or a self-contained anonymous function; caller-defined Main types and names (including submodules) are unavailable"
+    f isa Function || throw(ArgumentError(message * "; callable structs are not supported"))
+    seen = Base.IdSet{Any}()
+    serializer = Serialization.Serializer(IOBuffer())
+    function visit(x)
+        x in seen && return
+        push!(seen, x)
+        T = Base.unwrap_unionall(x isa Type ? x : typeof(x))
+        if T isa DataType
+            Base.moduleroot(parentmodule(T)) === Main &&
+                !Serialization.should_send_whole_type(serializer, T) && throw(ArgumentError(message))
+            for p in T.parameters
+                p isa Type && visit(p)
+            end
         end
-        hook_input = IOBuffer()
-        serialize(hook_input, string(parentmodule(f)))
-        serialize(hook_input, f)
-        seekstart(hook_input)
+        (x isa Module || x isa Type || x isa AbstractString || isbitstype(typeof(x))) && return
+        if x isa AbstractDict
+            foreach(visit, keys(x))
+            foreach(visit, values(x))
+        elseif x isa Union{AbstractArray,AbstractSet,Tuple}
+            isbitstype(eltype(x)) || foreach(visit, x)
+        else
+            for i in 1:fieldcount(typeof(x))
+                isdefined(x, i) && visit(getfield(x, i))
+            end
+        end
+    end
+    visit(f)
+    return nothing
+end
+
+function compile_products(recipe::ImageRecipe)
+    if recipe.collect_hook !== nothing
+        isdefined(Base.Compiler, :write_image!) || error("the function passed as collect_hook requires Julia 1.14+ (image emission API)")
+        is_trim_enabled(recipe) || error("the function passed as collect_hook requires trimming; use trim_mode=\"safe\"")
+        validate_collect_hook(recipe.collect_hook)
     end
     # Only strip IR / metadata if not `--trim=no`
     strip_args = String[]
@@ -270,16 +294,11 @@ function compile_products(recipe::ImageRecipe)
     if recipe.export_abi !== nothing
         cmd = `$cmd --export-abi $(recipe.export_abi)`
     end
-    if recipe.collect_hook !== nothing
-        cmd = `$cmd --collect-hook-stdin`
-    end
-
     recipe.verbose && (cmd = `$cmd --verbose`)
 
     # Threading
     cmd = addenv(cmd, env_overrides...)
     recipe.verbose && println("Running: $cmd")
-    hook_input === nothing || (cmd = pipeline(cmd; stdin=hook_input))
     # Show a spinner while the compiler runs (suppressed in quiet mode)
     (spinner_done, spinner_task) = if recipe.quiet
         (nothing, nothing)
@@ -288,9 +307,17 @@ function compile_products(recipe::ImageRecipe)
     end
     compile_time = time_ns()
     try
-        if !run_with_suppressed_output(cmd; quiet=recipe.quiet)
-            error("Failed to compile $(recipe.file)")
+        ok = if recipe.collect_hook === nothing
+            run_with_suppressed_output(cmd; quiet=recipe.quiet)
+        else
+            # A scoped file survives an early child exit without a failing stdin writer.
+            mktemp() do path, io
+                serialize(io, recipe.collect_hook)
+                close(io)
+                run_with_suppressed_output(`$cmd --collect-hook-file $path`; quiet=recipe.quiet)
+            end
         end
+        ok || error("Failed to compile $(recipe.file)")
     finally
         if spinner_task !== nothing
             spinner_done[] = true

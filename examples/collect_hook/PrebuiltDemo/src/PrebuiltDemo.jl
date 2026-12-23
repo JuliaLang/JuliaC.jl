@@ -6,9 +6,7 @@ Base.@noinline prebuilt(f::F, ::Type{T}) where {F,T} = error("prebuilt data was 
 
 # Keeping discovery state here avoids recompiling the same specialization on later passes.
 const built = Set{Tuple{Any,Any}}()
-hook_only_helper() = "HOOK_ONLY_PAYLOAD_should_be_trimmed"
 function __collect_hook__(code)
-    @assert !isempty(hook_only_helper())
     targets = Tuple{Any,Any}[]
     for ci in code.codeinfos
         ci isa Core.CodeInstance || continue
@@ -16,7 +14,7 @@ function __collect_hook__(code)
         mi.def.module === PrebuiltDemo && mi.def.name === :prebuilt || continue
         sig = mi.specTypes
         F, TT = sig.parameters[2:3]
-        Base.issingletontype(F) && TT isa Core.TypeEgal || continue
+        Base.issingletontype(F) && Base.isType(TT) || continue
         argtypes = Base.type_parameter(TT)
         isconcretetype(argtypes) || continue
         f = F.instance

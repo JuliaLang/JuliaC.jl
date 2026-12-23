@@ -135,42 +135,45 @@ If you pass `--compile-ccallable` (or set `ImageRecipe.add_ccallables = true`), 
 
 ### Experimental collection hooks
 
-Collection hooks turn reachable marker specializations into prebuilt data, such as GPU kernels.
-A package or program opts in by defining `__collect_hook__(code)::Bool` in its own module;
-JuliaC discovers it automatically, including in package extensions, without a JuliaC dependency or `__init__`.
-The name follows Julia's initializer convention but is specific to code collection.
-Build scripts can also supply a function, run after the automatic hooks:
+A trimmed program has no compiler, so things like GPU kernels must be compiled during
+its build. A package can define a hook to do this without the user passing any options:
 
 ```julia
-hook = let seen = Set()
-    code -> false # inspect code.codeinfos and add methods here
+function __collect_hook__(code)
+    # Find specialized calls in code.codeinfos; compile and add methods here.
+    return false # true asks for another collection; false finishes this hook's discovery.
 end
-img = ImageRecipe(file="library.jl", output_type="--output-lib",
-                  trim_mode="safe", collect_hook=hook)
-compile_products(img)
 ```
 
 1. Collect reachable code.
-2. Call each hook in package load order, then program modules, then the explicit hook.
-3. Collect again if any hook returns `true`, for at most four passes.
-4. Perform JuliaC's normal final collection and emit the image.
+2. Call hooks: packages in load order, then the program's modules, then an explicit function.
+3. Collect again if any hook returned `true`, for at most four passes.
+4. Run the normal final build.
 
-- Automatic hooks run only with trimming on Julia 1.14+; otherwise they are ignored.
-  An explicit hook requires both. There is no command-line hook option.
-- The argument is Julia's internal collected-code type and may change. Hooks run before
-  JuliaC's trim overrides and entry points, so markers reachable only from those are not seen.
-- Hooks and their helpers are build-time code, not image entry points. They must not add
-  modules with `__init__` or replace registered `@ccallable` methods; use a subprocess for compiler setup.
-- Explicit hooks may be Main closures (with ordinary captured values) or functions from
-  packages already loaded by the program; named functions in the caller's Main are unsupported.
-  Captured state persists between passes in the build process; changes are not visible to the caller.
-- A Julia subprocess must pass its own `-C` (e.g. `-C native`), since `Base.julia_cmd()`
-  inherits JuliaC's multi-target CPU setting.
+What to know:
+- Automatic hooks need Julia 1.14+ and `--trim`; otherwise they are ignored.
+- The argument is an internal Julia type and may change.
+- Define the function in your own module rather than adding methods to another module's function.
+- Calls you search for must specialize on what the hook needs: use `f::F where {F}`
+  for a function argument, or its concrete calls may not be found.
+- Don't load packages with `__init__` or replace a registered `@ccallable` method.
+- Run compilers in a subprocess with `-C native` and `--project=$(Base.active_project())`;
+  the project also carries preferences over. Hooks run before JuliaC's own trim overrides
+  and entry points, so calls reachable only from those are not seen.
 
-See the [complete automatic-hook example](examples/collect_hook/build.jl): a tiny local
-package compiles two marker targets to host assembly in subprocesses, then a C driver
-reads that prebuilt data from a library with only C-callable entry points.
-Run `julia --project examples/collect_hook/build.jl` from a JuliaC environment.
+Build scripts can pass `ImageRecipe(collect_hook = code -> false, ...)` as an extra hook;
+this explicit form requires trimming and Julia 1.14+. It runs in the build process and
+cannot use other names defined in the script: use a package function already loaded by
+the program, or a self-contained anonymous function with ordinary captured values.
+Captured state persists between passes, but its changes are not visible to the caller.
+
+The [worked example](examples/collect_hook/build.jl) builds a library with two prebuilt
+assembly strings and reads them from C. From a fresh clone, run:
+
+```sh
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
+julia --project=. examples/collect_hook/build.jl
+```
 
 ### Platform notes
 

@@ -18,6 +18,6 @@ function build_example(dir, img=example_recipe())
     return lib
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
+if abspath(PROGRAM_FILE) == abspath(@__FILE__)
     build_example(mktempdir())
 end
