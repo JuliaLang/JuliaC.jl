@@ -470,6 +470,16 @@ end
     # Supported options should pass validation
     JuliaC._validate_jl_options(Dict("handle-signals" => "no"))
     JuliaC._validate_jl_options(Dict("threads" => "1"))
+    JuliaC._validate_jl_options(Dict("gcthreads" => "1"))
+    JuliaC._validate_jl_options(Dict("heap-size-hint" => "64M"))
+    for (key, value, field) in (("heap-target-increment", "4M", :heap_target_increment),
+                                ("hard-heap-limit", "128M", :hard_heap_limit))
+        if hasfield(Base.JLOptions, field)
+            @test isnothing(JuliaC._validate_jl_options(Dict(key => value)))
+        else
+            @test_throws ErrorException JuliaC._validate_jl_options(Dict(key => value))
+        end
+    end
 end
 
 @testset "jl_options applied at runtime" begin
@@ -477,16 +487,21 @@ end
     jlopts_src = joinpath(@__DIR__, "jloptions_check.jl")
     outdir = mktempdir()
     exeout = joinpath(outdir, "jlopts_exe")
+    rt_opts = Dict(
+        "handle-signals" => "no",
+        "threads" => "1",
+        "gcthreads" => "1",
+        "heap-size-hint" => "64M",
+    )
+    hasfield(Base.JLOptions, :heap_target_increment) && (rt_opts["heap-target-increment"] = "4M")
+    hasfield(Base.JLOptions, :hard_heap_limit) && (rt_opts["hard-heap-limit"] = "128M")
     img = JuliaC.ImageRecipe(
         file = jlopts_src,
         output_type = "--output-exe",
         project = TEST_PROJ,
         trim_mode = "safe",
         quiet = true,
-        jl_options = Dict(
-            "handle-signals" => "no",
-            "threads" => "1",
-        ),
+        jl_options = rt_opts,
     )
     JuliaC.compile_products(img)
     link = JuliaC.LinkRecipe(image_recipe=img, outname=exeout, rpath=JuliaC.RPATH_BUNDLE)
@@ -495,11 +510,18 @@ end
     JuliaC.bundle_products(bun)
     actual_exe = Sys.iswindows() ? joinpath(outdir, "bin", basename(exeout) * ".exe") : joinpath(outdir, "bin", basename(exeout))
     @test isfile(actual_exe)
-    output = read(`$actual_exe`, String)
-    # JL_OPTIONS_HANDLE_SIGNALS_OFF == 0
-    @test occursin("handle_signals=0", output)
-    @test occursin("nthreads=1", output)
-    @test occursin("nthreadpools=1", output)
+    output = readlines(`$actual_exe`)
+    @test "handle_signals=0" in output
+    @test "nthreads=1" in output
+    @test "nthreadpools=1" in output
+    @test "nmarkthreads=1" in output
+    @test "heap_size_hint=$(64 * 1024 * 1024)" in output
+    if haskey(rt_opts, "heap-target-increment")
+        @test "heap_target_increment=$(4 * 1024 * 1024)" in output
+    end
+    if haskey(rt_opts, "hard-heap-limit")
+        @test "hard_heap_limit=$(128 * 1024 * 1024)" in output
+    end
 end
 
 @testset "jl_options applied at runtime (library)" begin
