@@ -93,6 +93,8 @@ end
 # images get this fallback. Julia 1.14 uses BundledLazyLibraryPath instead.
 if Sys.iswindows() && VERSION < v"1.14.0-DEV"
     pushfirst!(Base.DL_LOAD_PATH, "@executable_path")
+    # The C loader looks up this binding by name; keep it reachable under --trim.
+    Base.Experimental.entrypoint(() -> Base.DL_LOAD_PATH, ())
 end
 
 # Load user code
