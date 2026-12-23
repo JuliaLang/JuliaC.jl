@@ -133,14 +133,16 @@ end
 
 function validate_collect_hook(f)
     message = "the function passed as collect_hook must be a package function or a self-contained anonymous function; caller-defined Main types and names (including submodules) are unavailable"
-    f isa Function || throw(ArgumentError(message * "; callable structs are not supported"))
+    f isa Function || throw(ArgumentError("collect_hook must be a Function, got a value of type $(typeof(f))"))
     seen = Base.IdSet{Any}()
     serializer = Serialization.Serializer(IOBuffer())
     function visit(x)
         x in seen && return
         push!(seen, x)
         T = Base.unwrap_unionall(x isa Type ? x : typeof(x))
+        T isa Union && foreach(visit, Base.uniontypes(T))
         if T isa DataType
+            # Internal Serialization API: true for the Main anonymous functions it sends whole.
             Base.moduleroot(parentmodule(T)) === Main &&
                 !Serialization.should_send_whole_type(serializer, T) && throw(ArgumentError(message))
             for p in T.parameters
@@ -310,7 +312,7 @@ function compile_products(recipe::ImageRecipe)
         ok = if recipe.collect_hook === nothing
             run_with_suppressed_output(cmd; quiet=recipe.quiet)
         else
-            # A scoped file survives an early child exit without a failing stdin writer.
+            # Use a file rather than stdin so the program keeps its stdin and load errors stay visible.
             mktemp() do path, io
                 serialize(io, recipe.collect_hook)
                 close(io)

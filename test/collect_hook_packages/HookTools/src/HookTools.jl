@@ -8,7 +8,7 @@ function __collect_hook__(code)
 end
 function named_hook(code)
     @assert passes[] > 0
-    write(ENV["JULIAC_HOOK_TEST_FILE"], "named package hook")
+    open(io -> println(io, "named package hook"), ENV["JULIAC_HOOK_TEST_FILE"], "a")
     false
 end
 end

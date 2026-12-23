@@ -43,7 +43,7 @@ ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, u
 #   --collect-hook-file <path>   : Internal serialized API hook transport.
 #   --verbose                    : Report discovered collection hooks.
 #   --trim=<mode>                : One of: no | safe | unsafe | unsafe-warn. Trims the image.
-source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook = let
+source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook, report_hooks = let
     source_path = ""
     output_type = ""
     add_ccallables = false
@@ -51,6 +51,7 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
     scripts_dir = abspath(dirname(PROGRAM_FILE))
     export_abi = nothing
     collect_hook = nothing
+    report_hooks = false
     # Julia versions that write the image at exit take `--trim` themselves
     trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : TRIM_NO
     it = Iterators.Stateful(ARGS)
@@ -77,6 +78,8 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
             export_abi = popfirst!(it)
         elseif arg == "--collect-hook-file"
             collect_hook = popfirst!(it)
+        elseif arg == "--verbose"
+            report_hooks = true
         elseif startswith(arg, "--trim=")
             mode = split(arg, "=", limit=2)[2]
             trim_mode = mode == "no" ? TRIM_NO :
@@ -87,7 +90,7 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
         end
     end
     source_path == "" && error("Missing required --source <path>")
-    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook)
+    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook, report_hooks)
 end
 
 # Load user code
@@ -180,7 +183,7 @@ end
 collect_hook !== nothing && !HAS_IMAGE_EMISSION_API && error("collect_hook requires Julia 1.14+ (image emission API)")
 collect_hook !== nothing && trim_mode == TRIM_NO && error("collect_hook requires trimming; use --trim=safe")
 if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
-    let hooks = Pair{String,Any}[], seen = Set{Module}(), verbose = "--verbose" in ARGS
+    let hooks = Pair{String,Any}[], seen = Set{Module}(), explicit_label = "the function passed as collect_hook"
         function visit(m)
             m in seen && return
             push!(seen, m)
@@ -188,7 +191,7 @@ if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
             if isdefined(m, name) && !Base.isdeprecated(m, name) && Base.binding_module(m, name) === m
                 f = getglobal(m, name)
                 f isa Function || error("Collection hook from $m must be a function")
-                push!(hooks, string(m) => f)
+                any(h -> last(h) === f, hooks) || push!(hooks, string(m) => f)
             end
             for n in names(m; all=true, imported=false)
                 isdefined(m, n) && !Base.isdeprecated(m, n) || continue
@@ -206,21 +209,20 @@ if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
         if collect_hook !== nothing
             # Serialization has no initializer; require it without adding a binding in Main.
             ser = Base.require(Base.PkgId(Base.UUID("9e88b42a-f829-5b0c-bbe9-9e923198166b"), "Serialization"))
-            label = "the function passed as collect_hook"
-            try
-                hook = Base.invokelatest(ser.deserialize, collect_hook)
-                added = setdiff(Base.invokelatest(init_modules), initial)
-                isempty(added) || error("added modules with __init__: $(join(added, ", ")). Do that work in a subprocess.")
-                push!(hooks, label => hook)
+            hook = try
+                Base.invokelatest(ser.deserialize, collect_hook)
             catch e
-                error("Collection hook from $label could not be deserialized; use a package function or a self-contained anonymous function with transferable captures. Caller-defined Main names and types (including submodules) are unavailable: ", sprint(showerror, e))
+                error("The function passed as collect_hook could not be deserialized; use a package function or a self-contained anonymous function with transferable captures. Caller-defined Main names and types (including submodules) are unavailable: ", sprint(showerror, e))
             end
+            added = setdiff(Base.invokelatest(init_modules), initial)
+            isempty(added) || error("The function passed as collect_hook added modules with __init__: $(join(added, ", ")). Do that work in a subprocess.")
+            any(h -> last(h) === hook, hooks) || push!(hooks, explicit_label => hook)
         end
         if !isempty(hooks)
             dispatched(m) = (match = Base._which(m.sig; raise=false); match !== nothing && match.method === m)
             cmethods = Method[]  # only the currently dispatched C entry methods
             Base.Compiler.visit(m -> (isdefined(m, :ccallable) && dispatched(m) && push!(cmethods, m); true), Core.methodtable)
-            verbose && foreach(h -> println("Collection hook: ", first(h)), hooks)
+            report_hooks && foreach(h -> println("Collection hook: ", first(h)), hooks)
             for pass in 1:4
                 # Each pass appends __init__ entries to the compiler's entry-point list; duplicates are harmless.
                 code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()]; trim=true, compile_all=false)
@@ -235,7 +237,8 @@ if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
                         requested && pass == 4 && error("requested another collection after 4 passes")
                         again |= requested
                     catch e
-                        error("Collection hook from $label failed: ", sprint(showerror, e))
+                        error(label == explicit_label ? "The function passed as collect_hook" : "Collection hook from $label",
+                              " failed: ", sprint(showerror, e))
                     end
                 end
                 again || break
