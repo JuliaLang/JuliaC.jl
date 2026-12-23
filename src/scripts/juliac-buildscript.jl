@@ -43,7 +43,7 @@ ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, u
 #   --collect-hook-file <path>   : Internal serialized API hook transport.
 #   --verbose                    : Report discovered collection hooks.
 #   --trim=<mode>                : One of: no | safe | unsafe | unsafe-warn. Trims the image.
-source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook, report_hooks = let
+source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, __juliac_collect_hook, __juliac_report_hooks = let
     source_path = ""
     output_type = ""
     add_ccallables = false
@@ -180,8 +180,8 @@ if export_abi !== nothing
     end
 end
 
-collect_hook !== nothing && !HAS_IMAGE_EMISSION_API && error("collect_hook requires Julia 1.14+ (image emission API)")
-collect_hook !== nothing && trim_mode == TRIM_NO && error("collect_hook requires trimming; use --trim=safe")
+__juliac_collect_hook !== nothing && !HAS_IMAGE_EMISSION_API && error("collect_hook requires Julia 1.14+ (image emission API)")
+__juliac_collect_hook !== nothing && trim_mode == TRIM_NO && error("collect_hook requires trimming; use --trim=safe")
 if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
     let hooks = Pair{String,Any}[], seen = Set{Module}(), explicit_label = "the function passed as collect_hook"
         function visit(m)
@@ -205,12 +205,12 @@ if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
         # The modules whose `__init__` the image runs when it is loaded
         init_modules() = Set{Module}(m for m in ccall(:jl_image_init_order, Any, (Any,),
             ccall(:jl_image_worklist, Any, ()))::Vector{Any} if isdefined(m, :__init__))
-        initial = collect_hook !== nothing || !isempty(hooks) ? init_modules() : Set{Module}()
-        if collect_hook !== nothing
+        initial = __juliac_collect_hook !== nothing || !isempty(hooks) ? init_modules() : Set{Module}()
+        if __juliac_collect_hook !== nothing
             # Serialization has no initializer; require it without adding a binding in Main.
             ser = Base.require(Base.PkgId(Base.UUID("9e88b42a-f829-5b0c-bbe9-9e923198166b"), "Serialization"))
             hook = try
-                Base.invokelatest(ser.deserialize, collect_hook)
+                Base.invokelatest(ser.deserialize, __juliac_collect_hook)
             catch e
                 error("The function passed as collect_hook could not be deserialized; use a package function or a self-contained anonymous function with transferable captures. Caller-defined Main names and types (including submodules) are unavailable: ", sprint(showerror, e))
             end
@@ -222,7 +222,7 @@ if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
             dispatched(m) = (match = Base._which(m.sig; raise=false); match !== nothing && match.method === m)
             cmethods = Method[]  # only the currently dispatched C entry methods
             Base.Compiler.visit(m -> (isdefined(m, :ccallable) && dispatched(m) && push!(cmethods, m); true), Core.methodtable)
-            report_hooks && foreach(h -> println("Collection hook: ", first(h)), hooks)
+            __juliac_report_hooks && foreach(h -> println("Collection hook: ", first(h)), hooks)
             for pass in 1:4
                 # Each pass appends __init__ entries to the compiler's entry-point list; duplicates are harmless.
                 code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()]; trim=true, compile_all=false)

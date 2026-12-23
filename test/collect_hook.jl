@@ -35,7 +35,9 @@ end
             open(source, "a") do io
                 write(io, """
                     using HookTools, Mmap
-                    verbose() = :user
+                    verbose() = :user # The build script must not take these names.
+                    collect_hook() = :user
+                    report_hooks() = :user
                     hook_only_helper() = "HOOK_ONLY_PAYLOAD_should_be_trimmed"
                     const program_passes = Ref(0)
                     function __collect_hook__(code)

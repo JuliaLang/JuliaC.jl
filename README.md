@@ -141,7 +141,7 @@ its build. A package can define a hook to do this without the user passing any o
 ```julia
 function __collect_hook__(code)
     # Find specialized calls in code.codeinfos; compile and add methods here.
-    return false # true asks for another collection; false finishes this hook's discovery.
+    return false # true asks for another collection, in which every hook runs again.
 end
 ```
 
@@ -154,6 +154,7 @@ What to know:
 - Automatic hooks need Julia 1.14+ and `--trim`; otherwise they are ignored.
 - The argument is an internal Julia type and may change.
 - Define the function in your own module rather than adding methods to another module's function.
+  A function found in several places runs once per pass, under the first name found.
 - Calls you search for must specialize on what the hook needs: use `f::F where {F}`
   for a function argument, or its concrete calls may not be found.
 - Don't load packages with `__init__` or replace a registered `@ccallable` method.
