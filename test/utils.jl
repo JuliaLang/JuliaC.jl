@@ -10,6 +10,7 @@ function load_in_julia_process(product)
         h = Libdl.dlopen($(repr(product)), Libdl.RTLD_LOCAL)
         println("RESULT=", ccall(Libdl.dlsym(h, :jc_add_one), Cint, (Cint,), 41))
         println("REGEX=", ccall(Libdl.dlsym(h, :jc_regex_check), Cint, (Cint,), 42))
+        println("HOST_REGEX=", occursin(Regex("host"), "host") ? 1 : 0)
         for p in Libdl.dllist()
             b = lowercase(basename(p))
             (startswith(b, "libjulia") || startswith(b, "libllvm") || startswith(b, "libpcre2")) &&
