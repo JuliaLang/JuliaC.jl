@@ -72,14 +72,15 @@ julia --project -e "using JuliaC; JuliaC.main(ARGS)" -- \
   manifest that binds it to all DLLs bundled beside it, including transitive runtime
   dependencies. By default, the salt is derived from the product and Julia versions.
   An explicit salt must match `[A-Za-z_][A-Za-z0-9_]*` and contain at most 8 characters.
-  Windows images built before Julia 1.14 also search their runtime's bindir for bare-name
-  library loads through Julia's per-runtime `DL_LOAD_PATH`, without changing the host's
-  Windows DLL search path. As in Julia itself, an explicit `JULIA_BINDIR` overrides that bindir.
 - `--trim[=mode]`: Enable code trimming (e.g. `--trim=safe`). Use `--trim=no` to disable.
 - `--compile-ccallable`: Export `ccallable` entrypoints (see C-callable section).
 - `--experimental`: Forwarded to Julia; required for `--trim` on some builds.
 - `--verbose`: Print underlying commands and timing.
 - `<file>`: The Julia entry file or package to compile (must define `@main` for executables).
+
+On Windows, all images built before Julia 1.14 search their runtime's bindir for bare-name
+library loads through Julia's per-runtime `DL_LOAD_PATH`, without changing the host's
+Windows DLL search path. As in Julia itself, an explicit `JULIA_BINDIR` overrides that bindir.
 
 ### Library API
 

@@ -1,5 +1,8 @@
 cflags() = JuliaC.JuliaConfig.march_flags()
 
+# Resolve aliases (including Windows 8.3 names) while the directories still exist.
+canonical_dir(dir) = Sys.iswindows() ? lowercase(realpath(dir)) : realpath(dir)
+
 # dlopen `product` in a fresh Julia process, whose own runtime is already resident, and call
 # its `jc_add_one`. Returns the process, its combined output, and for each loaded
 # libjulia*/libLLVM* library (lowercased basename) the set of directories it is loaded from.
@@ -14,7 +17,7 @@ function load_in_julia_process(product)
         for p in Libdl.dllist()
             b = lowercase(basename(p))
             (startswith(b, "libjulia") || startswith(b, "libllvm") || startswith(b, "libpcre2")) &&
-                println("DLL=", b, "|", lowercase(abspath(dirname(p))))
+                println("DLL=", b, "|", dirname(p))
         end
         try Libdl.dlclose(h) catch end
         """
@@ -30,7 +33,7 @@ function load_in_julia_process(product)
     output = read(logf, String)
     dirs_by_dll = Dict{String,Set{String}}()
     for m in eachmatch(r"^DLL=([^|]+)\|(.+)$"m, output)
-        push!(get!(Set{String}, dirs_by_dll, m.captures[1]), rstrip(m.captures[2]))
+        push!(get!(Set{String}, dirs_by_dll, m.captures[1]), canonical_dir(rstrip(m.captures[2])))
     end
     return (; proc, output, dirs_by_dll)
 end
@@ -76,17 +79,18 @@ function load_in_c_process(product; other_product=nothing)
         @test success(loaded.proc)
         @test occursin("HOST_OK", loaded.stdout)
         @test occursin("REGEX_RESULT 1", loaded.stdout)
-        pcre_dirs(output) = Set(lowercase(abspath(dirname(m.captures[1])))
+        pcre_dirs(output) = Set(canonical_dir(dirname(m.captures[1]))
                                 for m in eachmatch(r"^PCRE_DLL=([^\r\n]+)"m, output))
-        @test lowercase(abspath(dirname(product))) in pcre_dirs(loaded.stdout)
+        @test canonical_dir(dirname(product)) in pcre_dirs(loaded.stdout)
         if other_product !== nothing
             paired = load([product, other_product], "two private runtimes")
             @test !paired.timed_out
             @test success(paired.proc)
             @test occursin("HOST_OK", paired.stdout)
             dirs = pcre_dirs(paired.stdout)
-            @test lowercase(abspath(dirname(product))) in dirs
-            @test lowercase(abspath(dirname(other_product))) in dirs
+            @test canonical_dir(dirname(product)) != canonical_dir(dirname(other_product))
+            @test canonical_dir(dirname(product)) in dirs
+            @test canonical_dir(dirname(other_product)) in dirs
         end
     end
 end

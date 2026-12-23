@@ -331,7 +331,7 @@
             @test occursin("RESULT=42", loaded.output)
             @test occursin("REGEX=1", loaded.output)
             @test occursin("HOST_REGEX=1", loaded.output)
-            bundled_dir = lowercase(abspath(bindir))
+            bundled_dir = canonical_dir(bindir)
             @test any(startswith(name, "libpcre2") && bundled_dir in dirs
                       for (name, dirs) in loaded.dirs_by_dll)
             @test any(startswith(name, "libpcre2") && any(!=(bundled_dir), dirs)
@@ -380,7 +380,7 @@
             @test occursin("RESULT=42", loaded.output)
             @test occursin("REGEX=1", loaded.output)
             @test occursin("HOST_REGEX=1", loaded.output)
-            bundled_dir = lowercase(abspath(bindir))
+            bundled_dir = canonical_dir(bindir)
             @test any(startswith(name, "libpcre2") && bundled_dir in dirs
                       for (name, dirs) in loaded.dirs_by_dll)
             @test any(startswith(name, "libpcre2") && any(!=(bundled_dir), dirs)

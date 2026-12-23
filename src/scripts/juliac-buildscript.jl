@@ -93,8 +93,6 @@ end
 # images get this fallback. Julia 1.14 uses BundledLazyLibraryPath instead.
 if Sys.iswindows() && VERSION < v"1.14.0-DEV"
     pushfirst!(Base.DL_LOAD_PATH, "@executable_path")
-    # The C loader looks up this binding by name; keep it reachable under --trim.
-    Base.Experimental.entrypoint(() -> Base.DL_LOAD_PATH, ())
 end
 
 # Load user code
@@ -201,6 +199,10 @@ if use_loaded_libs
     include(joinpath(scripts_dir, "juliac-libdl-overrides.jl"))
 end
 
+if Sys.iswindows() && VERSION < v"1.14.0-DEV"
+    # The C loader looks up this binding by name; keep it reachable under --trim.
+    entrypoint(() -> Base.DL_LOAD_PATH, ())
+end
 entrypoint(Base.task_done_hook, (Task,))
 entrypoint(Base.wait, ())
 if isdefined(Base, :poptask)
