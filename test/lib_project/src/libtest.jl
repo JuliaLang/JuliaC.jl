@@ -7,5 +7,10 @@ Base.@ccallable function jc_add_one(x::Cint)::Cint
     return m[1,1] + 1
 end
 
+Base.@ccallable function jc_regex_check(x::Cint)::Cint
+    # Construct at run time, after the host's first call has initialized the runtime.
+    return occursin(Regex("^julia[0-9]+\$"), "julia" * string(x)) ? Cint(1) : Cint(0)
+end
+
 end # module
 

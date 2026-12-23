@@ -6,11 +6,13 @@ cflags() = JuliaC.JuliaConfig.march_flags()
 function load_in_julia_process(product)
     snippet = """
         using Libdl
+        occursin(Regex("host"), "host") # Ensure the host's PCRE is already loaded.
         h = Libdl.dlopen($(repr(product)), Libdl.RTLD_LOCAL)
         println("RESULT=", ccall(Libdl.dlsym(h, :jc_add_one), Cint, (Cint,), 41))
+        println("REGEX=", ccall(Libdl.dlsym(h, :jc_regex_check), Cint, (Cint,), 42))
         for p in Libdl.dllist()
             b = lowercase(basename(p))
-            (startswith(b, "libjulia") || startswith(b, "libllvm")) &&
+            (startswith(b, "libjulia") || startswith(b, "libllvm") || startswith(b, "libpcre2")) &&
                 println("DLL=", b, "|", lowercase(abspath(dirname(p))))
         end
         try Libdl.dlclose(h) catch end
@@ -36,14 +38,14 @@ const NOTRIM_CPU_TARGET = "generic"
 
 # Keep the host executable and its working directory outside the bundle. Only Windows'
 # system directory is on PATH; neither Julia nor the bundle can supply missing imports.
-function load_in_c_process(product)
+function load_in_c_process(product; other_product=nothing)
     mktempdir() do dir
         host = joinpath(dir, "loadlibrary.exe")
         gcc = JuliaC.mingw_tool("gcc.exe")
         compile = `$gcc -static-libgcc -o $host $(joinpath(@__DIR__, "c", "loadlibrary.c"))`
         run(addenv(compile, "PATH" => ENV["PATH"] * ";" * JuliaC.mingw_bindir()))
-        function load(path, label)
-            cmd = Cmd(`$host $(abspath(path))`; dir)
+        function load(paths, label)
+            cmd = Cmd(`$host $(abspath.(paths))`; dir)
             cmd = addenv(cmd, "PATH" => joinpath(ENV["SystemRoot"], "System32"))
             result = capture_c_host(cmd, dir, label)
             @info "C host ($label), Julia $VERSION, $(Sys.ARCH)" exitcode=result.proc.exitcode timed_out=result.timed_out stdout=result.stdout stderr=result.stderr
@@ -60,7 +62,7 @@ function load_in_c_process(product)
                 startswith(lowercase(dll), "libjulia") || startswith(lowercase(dll), "libllvm")
             end
             JuliaC.inject_private_manifest!(control, narrow, "control")
-            negative = load(control, "libjulia and LLVM only")
+            negative = load([control], "libjulia and LLVM only")
             @test !negative.timed_out
             @test negative.proc.exitcode == 3
             @test occursin("LoadLibrary failed: 126", negative.stderr)
@@ -68,10 +70,23 @@ function load_in_c_process(product)
             rm(control; force=true)
         end
 
-        loaded = load(product, "all bundled DLLs")
+        loaded = load([product], "all bundled DLLs")
         @test !loaded.timed_out
         @test success(loaded.proc)
         @test occursin("HOST_OK", loaded.stdout)
+        @test occursin("REGEX_RESULT 1", loaded.stdout)
+        pcre_dirs(output) = Set(lowercase(abspath(dirname(m.captures[1])))
+                                for m in eachmatch(r"^PCRE_DLL=([^\r\n]+)"m, output))
+        @test lowercase(abspath(dirname(product))) in pcre_dirs(loaded.stdout)
+        if other_product !== nothing
+            paired = load([product, other_product], "two private runtimes")
+            @test !paired.timed_out
+            @test success(paired.proc)
+            @test occursin("HOST_OK", paired.stdout)
+            dirs = pcre_dirs(paired.stdout)
+            @test lowercase(abspath(dirname(product))) in dirs
+            @test lowercase(abspath(dirname(other_product))) in dirs
+        end
     end
 end
 

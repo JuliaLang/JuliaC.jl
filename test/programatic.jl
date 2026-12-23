@@ -281,7 +281,13 @@
             bindir = joinpath(outdir, "bin")
             product = joinpath(bindir, libname * "." * Base.BinaryPlatforms.platform_dlext())
             @test isfile(product)
-            load_in_c_process(product)
+            # A second bundle has its own runtime and bare-name library lookups.
+            otherdir = mktempdir()
+            otherlink = JuliaC.LinkRecipe(image_recipe=img_lib, outname=joinpath(otherdir, "libwinprivother"),
+                                          rpath=JuliaC.RPATH_BUNDLE)
+            JuliaC.link_products(otherlink)
+            JuliaC.bundle_products(JuliaC.BundleRecipe(link_recipe=otherlink, output_dir=otherdir, privatize=true))
+            load_in_c_process(product; other_product=otherlink.outname)
             @test JuliaC.present_libjulia_dlls(bindir) == ["libjulia.dll", "libjulia-internal.dll"]
 
             # The product PE now has a .rsrc section.
@@ -323,7 +329,12 @@
             loaded = load_in_julia_process(product)
             @test success(loaded.proc)
             @test occursin("RESULT=42", loaded.output)
+            @test occursin("REGEX=1", loaded.output)
             bundled_dir = lowercase(abspath(bindir))
+            @test any(startswith(name, "libpcre2") && bundled_dir in dirs
+                      for (name, dirs) in loaded.dirs_by_dll)
+            @test any(startswith(name, "libpcre2") && any(!=(bundled_dir), dirs)
+                      for (name, dirs) in loaded.dirs_by_dll)
             @test bundled_dir in get(loaded.dirs_by_dll, "libjulia.dll", Set{String}())
             @test bundled_dir in get(loaded.dirs_by_dll, "libjulia-internal.dll", Set{String}())
             @test !(bundled_dir in get(loaded.dirs_by_dll, "libjulia-codegen.dll", Set{String}()))
@@ -366,7 +377,12 @@
             loaded = load_in_julia_process(product)
             @test success(loaded.proc)
             @test occursin("RESULT=42", loaded.output)
+            @test occursin("REGEX=1", loaded.output)
             bundled_dir = lowercase(abspath(bindir))
+            @test any(startswith(name, "libpcre2") && bundled_dir in dirs
+                      for (name, dirs) in loaded.dirs_by_dll)
+            @test any(startswith(name, "libpcre2") && any(!=(bundled_dir), dirs)
+                      for (name, dirs) in loaded.dirs_by_dll)
             for dll in bundled
                 dirs = get(loaded.dirs_by_dll, lowercase(dll), Set{String}())
                 @test bundled_dir in dirs

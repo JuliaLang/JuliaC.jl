@@ -23,6 +23,11 @@ int main(int argc, char** argv){
     fprintf(stderr, "bad result: %d\n", r);
     return 5;
   }
+  fn_t regex_check = (fn_t)dlsym(h, "jc_regex_check");
+  if(!regex_check || regex_check(42) != 1 || regex_check(43) != 1){
+    fprintf(stderr, "regex check failed\n");
+    return 6;
+  }
   return 0;
 }
 
