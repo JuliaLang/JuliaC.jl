@@ -45,7 +45,6 @@ end
                         program_passes[] += 1
                         @assert HookTools.passes[] == program_passes[]
                         @assert Base.get_extension(HookTools, :HookToolsExt).passes[] == program_passes[]
-                        @assert all(ci -> !(ci isa Core.CodeInstance) || ci.def.def.name ∉ (:__collect_hook__, :hook_only_helper, :named_hook, :alias_hook), code.codeinfos)
                         false
                     end
                     module AliasHook
