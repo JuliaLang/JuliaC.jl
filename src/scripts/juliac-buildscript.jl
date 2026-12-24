@@ -172,6 +172,39 @@ if export_abi !== nothing
     end
 end
 
+# Collection hooks: `__collect_hook__(code)` of loaded packages and of the program gets the
+# collected code, may add methods, and returns whether to collect again (at most 4 passes)
+if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
+    let hooks = Pair{Module,Any}[]
+        for m in [Base.loaded_modules_array(); Main]
+            isdefined(m, :__collect_hook__) || continue
+            hook = getglobal(m, :__collect_hook__)
+            any(h -> last(h) === hook, hooks) || push!(hooks, m => hook)
+        end
+        entrypoints = Base.Compiler._entrypoint_mis
+        for pass in 1:4
+            isempty(hooks) && break
+            # Collecting adds every `__init__` as an entry point. The trim overrides below
+            # replace some of them, so drop them: the final collection adds the current ones.
+            n = length(entrypoints)
+            code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()]; trim=true, compile_all=false)
+            resize!(entrypoints, n)
+            again = false
+            for (m, hook) in hooks
+                requested = try
+                    Base.invokelatest(hook, code)::Bool
+                catch e
+                    error("Collection hook from $m failed: ", sprint(showerror, e))
+                end
+                requested && pass == 4 &&
+                    error("Collection hook from $m requested another collection after 4 passes")
+                again |= requested
+            end
+            again || break
+        end
+    end
+end
+
 # Run the verifier in the current world (before build-script modifications),
 # so that error messages and types print in their usual way.
 verify_world = Base.get_world_counter()

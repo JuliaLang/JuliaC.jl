@@ -133,6 +133,22 @@ On certain builds, `--trim` requires `--experimental` (JuliaC will pass it throu
 
 If you pass `--compile-ccallable` (or set `ImageRecipe.add_ccallables = true`), JuliaC will export `ccallable` entrypoints discovered in your code. This is often used when building libraries intended to be called from C or other languages.
 
+### Experimental collection hooks
+
+A trimmed program has no compiler, so code such as GPU kernels must be compiled during its
+build. With `--trim` on Julia 1.14+, JuliaC calls `__collect_hook__(code)` of each loaded
+package and of the program, once per collection of the program's code:
+
+```julia
+function __collect_hook__(code)
+    # find calls in code.codeinfos; compile, and add methods that return the results
+    return false # `true` collects again (at most 4 passes) and calls every hook again
+end
+```
+
+The argument is an internal Julia type and may change. Run compilers in a subprocess, and
+don't load packages that have an `__init__`.
+
 ### Platform notes
 
 - macOS/Linux: requires `clang` or `gcc` available on PATH
