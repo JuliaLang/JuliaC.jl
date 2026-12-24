@@ -3,6 +3,7 @@ module TrimmabilityProject
 
 using HostCPUFeatures
 using LinearAlgebra
+using REPL: REPL # only loaded, as packages do to avoid invalidations
 using Sockets
 
 world::String = "world!"
@@ -19,6 +20,9 @@ struct Circle
 end
 area(s::Square) = s.side^2
 area(c::Circle) = pi*c.radius^2
+
+# whether the terminal supports colors, which packages determine when they are initialized
+terminal_color(io::IO) = io isa Base.TTY ? get(io, :color, false)::Bool : false
 
 function _test_cat()
     # hcat
@@ -139,6 +143,7 @@ function @main(args::Vector{String})::Cint
     catch
     end
 
+    Base.donotdelete(terminal_color(stderr))
     Base.donotdelete(reshape([1,2,3],:,1,1))
 
     return 0

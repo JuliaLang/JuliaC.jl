@@ -8,6 +8,12 @@ end
 
 (f::Base.RedirectStdStream)(io::Core.CoreSTDOUT) = Base._redirect_io_global(io, f.unix_fd)
 
+# On Unix, this parses the terminfo database. Only rule out terminals that announce
+# themselves as dumb.
+if !Sys.iswindows()
+    @eval Base ttyhascolor() = !(get(ENV, "TERM", "") in ("", "dumb"))
+end
+
 # Stub the ^C listener task out of trimmed binaries, on Julia versions
 # where SIGINT is delivered through the cancellation system (the listener
 # performs the Julia-side delivery; a trimmed binary has no interactive
