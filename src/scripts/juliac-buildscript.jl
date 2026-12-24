@@ -40,18 +40,14 @@ ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, u
 #   --use-loaded-libs            : Enable Libdl.dlopen override to reuse existing loads.
 #   --scripts-dir <path>         : Directory containing build helper scripts.
 #   --export-abi <path>          : Emit JSON ABI spec
-#   --collect-hook-file <path>   : Internal serialized API hook transport.
-#   --verbose                    : Report discovered collection hooks.
 #   --trim=<mode>                : One of: no | safe | unsafe | unsafe-warn. Trims the image.
-source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, __juliac_collect_hook, __juliac_report_hooks = let
+source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode = let
     source_path = ""
     output_type = ""
     add_ccallables = false
     use_loaded_libs = false
     scripts_dir = abspath(dirname(PROGRAM_FILE))
     export_abi = nothing
-    collect_hook = nothing
-    report_hooks = false
     # Julia versions that write the image at exit take `--trim` themselves
     trim_mode = :trim in fieldnames(typeof(Base.JLOptions())) ? UInt8(Base.JLOptions().trim) : TRIM_NO
     it = Iterators.Stateful(ARGS)
@@ -76,10 +72,6 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
             use_loaded_libs = true
         elseif arg == "--export-abi"
             export_abi = popfirst!(it)
-        elseif arg == "--collect-hook-file"
-            collect_hook = popfirst!(it)
-        elseif arg == "--verbose"
-            report_hooks = true
         elseif startswith(arg, "--trim=")
             mode = split(arg, "=", limit=2)[2]
             trim_mode = mode == "no" ? TRIM_NO :
@@ -90,7 +82,7 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
         end
     end
     source_path == "" && error("Missing required --source <path>")
-    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode, collect_hook, report_hooks)
+    (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode)
 end
 
 # Load user code
@@ -180,73 +172,35 @@ if export_abi !== nothing
     end
 end
 
-__juliac_collect_hook !== nothing && !HAS_IMAGE_EMISSION_API && error("collect_hook requires Julia 1.14+ (image emission API)")
-__juliac_collect_hook !== nothing && trim_mode == TRIM_NO && error("collect_hook requires trimming; use --trim=safe")
+# Collection hooks: `__collect_hook__(code)` of loaded packages and of the program gets the
+# collected code, may add methods, and returns whether to collect again (at most 4 passes)
 if HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
-    let hooks = Pair{String,Any}[], seen = Set{Module}(), explicit_label = "the function passed as collect_hook"
-        function visit(m)
-            m in seen && return
-            push!(seen, m)
-            name = :__collect_hook__
-            if isdefined(m, name) && !Base.isdeprecated(m, name) && Base.binding_module(m, name) === m
-                f = getglobal(m, name)
-                f isa Function || error("Collection hook from $m must be a function")
-                any(h -> last(h) === f, hooks) || push!(hooks, string(m) => f)
-            end
-            for n in names(m; all=true, imported=false)
-                isdefined(m, n) && !Base.isdeprecated(m, n) || continue
-                v = getglobal(m, n)
-                v isa Module && parentmodule(v) === m && visit(v)
-            end
+    let hooks = Pair{Module,Any}[]
+        for m in [Base.loaded_modules_array(); Main]
+            isdefined(m, :__collect_hook__) || continue
+            hook = getglobal(m, :__collect_hook__)
+            any(h -> last(h) === hook, hooks) || push!(hooks, m => hook)
         end
-        # Package load order includes extensions; owned submodules have sorted binding names.
-        foreach(m -> m === Main || visit(m), Base.loaded_modules_array())
-        visit(Main)
-        # The modules whose `__init__` the image runs when it is loaded
-        init_modules() = Set{Module}(m for m in ccall(:jl_image_init_order, Any, (Any,),
-            ccall(:jl_image_worklist, Any, ()))::Vector{Any} if isdefined(m, :__init__))
-        initial = __juliac_collect_hook !== nothing || !isempty(hooks) ? init_modules() : Set{Module}()
-        if __juliac_collect_hook !== nothing
-            # Serialization has no initializer; require it without adding a binding in Main.
-            ser = Base.require(Base.PkgId(Base.UUID("9e88b42a-f829-5b0c-bbe9-9e923198166b"), "Serialization"))
-            hook = try
-                Base.invokelatest(ser.deserialize, __juliac_collect_hook)
-            catch e
-                error("The function passed as collect_hook could not be deserialized; use a package function or a self-contained anonymous function with transferable captures. Caller-defined Main names and types (including submodules) are unavailable: ", sprint(showerror, e))
-            end
-            added = setdiff(Base.invokelatest(init_modules), initial)
-            isempty(added) || error("The function passed as collect_hook added modules with __init__: $(join(added, ", ")). Do that work in a subprocess.")
-            any(h -> last(h) === hook, hooks) || push!(hooks, explicit_label => hook)
-        end
-        if !isempty(hooks)
-            dispatched(m) = (match = Base._which(m.sig; raise=false); match !== nothing && match.method === m)
-            cmethods = Method[]  # only the currently dispatched C entry methods
-            Base.Compiler.visit(m -> (isdefined(m, :ccallable) && dispatched(m) && push!(cmethods, m); true), Core.methodtable)
-            __juliac_report_hooks && foreach(h -> println("Collection hook: ", first(h)), hooks)
-            entrypoints = Base.Compiler._entrypoint_mis
-            for pass in 1:4
-                # Collecting adds every `__init__` to the entry points. Undo that: the trim overrides
-                # below replace some of those methods, and the final collection adds the current ones.
-                nentrypoints = length(entrypoints)
-                code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()]; trim=true, compile_all=false)
-                resize!(entrypoints, nentrypoints)
-                again = false
-                for (label, hook) in hooks
-                    try
-                        requested = Base.invokelatest(hook, code)
-                        requested isa Bool || error("must return Bool")
-                        added = setdiff(Base.invokelatest(init_modules), initial)
-                        isempty(added) || error("added modules with __init__: $(join(added, ", ")). Do that work in a subprocess.")
-                        all(dispatched, cmethods) || error("replaced an @ccallable method; keep C entry methods unchanged.")
-                        requested && pass == 4 && error("requested another collection after 4 passes")
-                        again |= requested
-                    catch e
-                        error(label == explicit_label ? "The function passed as collect_hook" : "Collection hook from $label",
-                              " failed: ", sprint(showerror, e))
-                    end
+        entrypoints = Base.Compiler._entrypoint_mis
+        for pass in 1:4
+            isempty(hooks) && break
+            # Collecting adds every `__init__` as an entry point. The trim overrides below
+            # replace some of them, so drop them: the final collection adds the current ones.
+            n = length(entrypoints)
+            code = Base.Compiler.collect_and_infer_code(UInt[Base.get_world_counter()]; trim=true, compile_all=false)
+            resize!(entrypoints, n)
+            again = false
+            for (m, hook) in hooks
+                requested = try
+                    Base.invokelatest(hook, code)::Bool
+                catch e
+                    error("Collection hook from $m failed: ", sprint(showerror, e))
                 end
-                again || break
+                requested && pass == 4 &&
+                    error("Collection hook from $m requested another collection after 4 passes")
+                again |= requested
             end
+            again || break
         end
     end
 end

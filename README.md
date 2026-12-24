@@ -135,46 +135,19 @@ If you pass `--compile-ccallable` (or set `ImageRecipe.add_ccallables = true`), 
 
 ### Experimental collection hooks
 
-A trimmed program has no compiler, so things like GPU kernels must be compiled during
-its build. A package can define a hook to do this without the user passing any options:
+A trimmed program has no compiler, so code such as GPU kernels must be compiled during its
+build. With `--trim` on Julia 1.14+, JuliaC calls `__collect_hook__(code)` of each loaded
+package and of the program, once per collection of the program's code:
 
 ```julia
 function __collect_hook__(code)
-    # Find specialized calls in code.codeinfos; compile and add methods here.
-    return false # true asks for another collection, in which every hook runs again.
+    # find calls in code.codeinfos; compile, and add methods that return the results
+    return false # `true` collects again (at most 4 passes) and calls every hook again
 end
 ```
 
-1. Collect reachable code.
-2. Call hooks: packages in load order, then the program's modules, then an explicit function.
-3. Collect again if any hook returned `true`, for at most four passes.
-4. Run the normal final build.
-
-What to know:
-- Automatic hooks need Julia 1.14+ and `--trim`; otherwise they are ignored.
-- The argument is an internal Julia type and may change.
-- Define the function in your own module rather than adding methods to another module's function.
-  A function found in several places runs once per pass, under the first name found.
-- Calls you search for must specialize on what the hook needs: use `f::F where {F}`
-  for a function argument, or its concrete calls may not be found.
-- Don't load packages with `__init__` or replace a registered `@ccallable` method.
-- Run compilers in a subprocess with `-C native` and `--project=$(Base.active_project())`;
-  the project also carries preferences over. Hooks run before JuliaC's own trim overrides
-  and entry points, so calls reachable only from those are not seen.
-
-Build scripts can pass `ImageRecipe(collect_hook = code -> false, ...)` as an extra hook;
-this explicit form requires trimming and Julia 1.14+. It runs in the build process and
-cannot use other names defined in the script: use a package function already loaded by
-the program, or a self-contained anonymous function with ordinary captured values.
-Captured state persists between passes, but its changes are not visible to the caller.
-
-The [worked example](examples/collect_hook/build.jl) builds a library with two prebuilt
-assembly strings and reads them from C. From a fresh clone, run:
-
-```sh
-julia --project=. -e 'using Pkg; Pkg.instantiate()'
-julia --project=. examples/collect_hook/build.jl
-```
+The argument is an internal Julia type and may change. Run compilers in a subprocess, and
+don't load packages that have an `__init__`.
 
 ### Platform notes
 

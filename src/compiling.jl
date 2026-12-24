@@ -131,46 +131,7 @@ function first_cpu_target(cpu_target::AbstractString)
     return join([first(tokens); filter(!is_cpu_target_directive, tokens[2:end])], ',')
 end
 
-function validate_collect_hook(f)
-    message = "the function passed as collect_hook must be a package function or a self-contained anonymous function; caller-defined Main types and names (including submodules) are unavailable"
-    f isa Function || throw(ArgumentError("collect_hook must be a Function, got a value of type $(typeof(f))"))
-    seen = Base.IdSet{Any}()
-    serializer = Serialization.Serializer(IOBuffer())
-    function visit(x)
-        x in seen && return
-        push!(seen, x)
-        T = Base.unwrap_unionall(x isa Type ? x : typeof(x))
-        T isa Union && foreach(visit, Base.uniontypes(T))
-        if T isa DataType
-            # Internal Serialization API: true for the Main anonymous functions it sends whole.
-            Base.moduleroot(parentmodule(T)) === Main &&
-                !Serialization.should_send_whole_type(serializer, T) && throw(ArgumentError(message))
-            for p in T.parameters
-                p isa Type && visit(p)
-            end
-        end
-        (x isa Module || x isa Type || x isa AbstractString || isbitstype(typeof(x))) && return
-        if x isa AbstractDict
-            foreach(visit, keys(x))
-            foreach(visit, values(x))
-        elseif x isa Union{AbstractArray,AbstractSet,Tuple}
-            isbitstype(eltype(x)) || foreach(visit, x)
-        else
-            for i in 1:fieldcount(typeof(x))
-                isdefined(x, i) && visit(getfield(x, i))
-            end
-        end
-    end
-    visit(f)
-    return nothing
-end
-
 function compile_products(recipe::ImageRecipe)
-    if recipe.collect_hook !== nothing
-        isdefined(Base.Compiler, :write_image!) || error("the function passed as collect_hook requires Julia 1.14+ (image emission API)")
-        is_trim_enabled(recipe) || error("the function passed as collect_hook requires trimming; use trim_mode=\"safe\"")
-        validate_collect_hook(recipe.collect_hook)
-    end
     # Only strip IR / metadata if not `--trim=no`
     strip_args = String[]
     if is_trim_enabled(recipe)
@@ -296,7 +257,6 @@ function compile_products(recipe::ImageRecipe)
     if recipe.export_abi !== nothing
         cmd = `$cmd --export-abi $(recipe.export_abi)`
     end
-    recipe.verbose && (cmd = `$cmd --verbose`)
 
     # Threading
     cmd = addenv(cmd, env_overrides...)
@@ -309,17 +269,9 @@ function compile_products(recipe::ImageRecipe)
     end
     compile_time = time_ns()
     try
-        ok = if recipe.collect_hook === nothing
-            run_with_suppressed_output(cmd; quiet=recipe.quiet)
-        else
-            # Use a file rather than stdin so the program keeps its stdin and load errors stay visible.
-            mktemp() do path, io
-                serialize(io, recipe.collect_hook)
-                close(io)
-                run_with_suppressed_output(`$cmd --collect-hook-file $path`; quiet=recipe.quiet)
-            end
+        if !run_with_suppressed_output(cmd; quiet=recipe.quiet)
+            error("Failed to compile $(recipe.file)")
         end
-        ok || error("Failed to compile $(recipe.file)")
     finally
         if spinner_task !== nothing
             spinner_done[] = true

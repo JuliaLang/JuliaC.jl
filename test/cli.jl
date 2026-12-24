@@ -286,7 +286,6 @@ end
         "--verbose",
     ]
     img3, link3, bun3 = JuliaC._parse_cli_args(args3)
-    @test_throws ErrorException JuliaC._parse_cli_args(vcat(args3, ["--collect-hook", "Tools.collect"]))
     @test img3.cpu_target === nothing
     for bad in (["--cpu-target"], ["--cpu-target="], ["--cpu-target", "--trim"])
         @test_throws ErrorException JuliaC._parse_cli_args(vcat(args3, bad))

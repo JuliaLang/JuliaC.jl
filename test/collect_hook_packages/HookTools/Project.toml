@@ -1,9 +1,0 @@
-name = "HookTools"
-uuid = "929c8272-3c58-4b5f-8c8e-27b696bc21b2"
-version = "0.1.0"
-
-[weakdeps]
-Mmap = "a63ad114-7e13-5084-954f-fe012c677804"
-
-[extensions]
-HookToolsExt = "Mmap"
