@@ -28,6 +28,7 @@ function bundle_products(recipe::BundleRecipe)
     artifacts_info = PackageCompiler.bundle_artifacts(ctx2, recipe.output_dir;
             include_lazy_artifacts=recipe.bundle_lazy_artifacts, quiet) # Lazy artifacts
     PackageCompiler.bundle_cert(recipe.output_dir) # SSL certificates
+    recipe.strip_libraries && strip_libraries(recipe, vcat(libs_info.base, last.(libs_info.stdlibs)...))
 
     # Re-home bundled libraries into the desired bundle layout
     libdir = recipe.libdir
@@ -103,6 +104,20 @@ function bundle_products(recipe::BundleRecipe)
     # Don't leak a value here: `@main` treats a returned `Bool` (`Bool <: Integer`)
     # as a process exit code, so `quiet || ...` returning `true` would exit 1.
     return nothing
+end
+
+function strip_libraries(recipe::BundleRecipe, libs::Vector{String})
+    strip = readchomp(`$(get_compiler_cmd()) -print-prog-name=strip`)
+    flag = Sys.isapple() ? "-x" : "--strip-unneeded"
+    for lib in unique(libs)
+        islink(lib) && continue
+        # privatization looks up a symbol of libjulia
+        is_privatize_enabled(recipe) && occursin(r"^libjulia(-debug)?\.", basename(lib)) && continue
+        # `libgcc_s.so` can be a linker script
+        Sys.isapple() || Sys.iswindows() || open(io -> read(io, 4), lib) == b"\x7fELF" || continue
+        run_with_suppressed_output(`$strip $flag $lib`; quiet = recipe.link_recipe.image_recipe.quiet) ||
+            error("Failed to strip $lib")
+    end
 end
 
 function remove_unnecessary_libraries(recipe::BundleRecipe)

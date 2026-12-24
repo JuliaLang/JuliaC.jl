@@ -66,6 +66,10 @@ julia --project -e "using JuliaC; JuliaC.main(ARGS)" -- \
 - `--bundle <dir>`: Copy required Julia libs/stdlibs and artifacts next to the output; also sets a relative rpath.
 - `--bundle-lazy-artifacts`: Also copy lazy artifacts into the bundle (off by default; opt in
   when your dependencies download artifacts on first use).
+- `--strip-libraries`: Strip symbols from the bundled Julia libraries to make them smaller. Native
+  backtraces then can't name the internal functions of these libraries. The program itself isn't
+  stripped, so Julia stack traces don't change. On macOS, the libraries get an ad-hoc signature instead of
+  Julia's own.
 - `--privatize[=<salt>]`: Prefix bundled `libjulia` filenames and symbol versions with a salt
   (Unix), isolating runtimes loaded into the same process. By default, the salt is derived
   from the product and Julia versions. An explicit salt must match
