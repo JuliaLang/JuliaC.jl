@@ -258,8 +258,7 @@ end
     @noinline _throw_unsupported_path_piece(@nospecialize(p)) = error(
         "LazyLibraryPath path segment of type `", typeof(p).name.name,
         "` is not supported under --trim; pieces must be String, SubString{String}, ",
-        "PrivateShlibdirGetter or SysBindirGetter (whichever this Julia has), ",
-        "or LazyJLLWrappers.LazyArtifactDir"
+        "PrivateShlibdirGetter, SysBindirGetter or LazyJLLWrappers.LazyArtifactDir"
     )
 
     if isdefined(@__MODULE__, :_lazy_library_path_string)
@@ -272,17 +271,14 @@ end
                   "or a LazyLibraryCallback that returns the path")
     end
 
-    # The pieces that are directories of Julia's: Julia 1.12 has `SysBindirGetter`, later
-    # versions `PrivateShlibdirGetter`. Each is resolved when this file is included, and is
-    # `Union{}` (which no piece is) where this Julia doesn't have it.
+    # Julia's directories: `SysBindirGetter` on 1.12, `PrivateShlibdirGetter` later
+    # (`Union{}` where absent)
     const _PrivateShlibdirGetter = isdefined(@__MODULE__, :PrivateShlibdirGetter) ?
         getglobal(@__MODULE__, :PrivateShlibdirGetter) : Union{}
     const _SysBindirGetter = isdefined(@__MODULE__, :SysBindirGetter) ?
         getglobal(@__MODULE__, :SysBindirGetter) : Union{}
 
-    # LazyJLLWrappers' `LazyArtifactDir`, a piece that is its artifact's directory: found by
-    # its package id if LazyJLLWrappers is loaded before these overrides are included, as
-    # any dependency that the program imports normally is (`Union{}` otherwise)
+    # an artifact directory of a JLL made with LazyJLLWrappers, if the program loads it
     const _LazyArtifactDir = $(let id = Base.PkgId(Base.UUID("21706172-204c-4d4f-5420-656854206f44"),
                                                   "LazyJLLWrappers")
         m = get(Base.loaded_modules, id, nothing)

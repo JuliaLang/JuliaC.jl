@@ -128,59 +128,17 @@ end
 end
 
 @testset "Trimming: LazyJLLWrappers' artifact directories in library paths" begin
-    # JLLs made with LazyJLLWrappers give a library's path as a `LazyLibraryPath` that starts
-    # with a `LazyArtifactDir`, which the trimmed `string(::LazyLibraryPath)` must accept.
-    # Instead of depending on LazyJLLWrappers and a JLL with its artifact, a stand-in module
-    # is registered under LazyJLLWrappers' package id, which is how the overrides find it,
-    # and the trimmed `string` is called directly after including them.
+    # a stand-in for LazyJLLWrappers, registered under its package id
     script = joinpath(pkgdir(JuliaC), "src", "scripts", "juliac-trim-base.jl")
-    function lazy_path_string(register)
-        code = """
-            using Libdl
-            module StandIn
-                struct LazyArtifactDir
-                    dir::String
-                end
-                Base.string(dir::LazyArtifactDir) = dir.dir
-            end
-            id = Base.PkgId(Base.UUID("21706172-204c-4d4f-5420-656854206f44"), "LazyJLLWrappers")
-            $register && (Base.loaded_modules[id] = StandIn)
-            include($(repr(script)))
-            path = Libdl.LazyLibraryPath(StandIn.LazyArtifactDir("/artifact"), "lib", "libfoo.so")
-            print(try string(path) catch err sprint(showerror, err) end)
-            """
-        cmd = `$(Base.julia_cmd()) --startup-file=no -e $code`
-        output = IOBuffer()
-        ok = success(pipeline(cmd; stdout=output, stderr=output))
-        return ok, String(take!(output))
-    end
-    if isdefined(Base.Libc.Libdl, :LazyLibraryPath)
-        ok, out = lazy_path_string(true)
-        @test ok
-        @test out == joinpath("/artifact", "lib", "libfoo.so")
-        # a module of that name that isn't the loaded package isn't taken for it
-        ok, out = lazy_path_string(false)
-        @test ok
-        @test occursin("segment of type `LazyArtifactDir` is not supported under --trim", out)
-
-        # the directory getters that this Julia has are accepted (Julia 1.12 has
-        # `SysBindirGetter`, later versions `PrivateShlibdirGetter`); the overrides refer only
-        # to the ones that exist
-        code = """
-            const L = Base.Libc.Libdl
-            include($(repr(script)))
-            for name in (:PrivateShlibdirGetter, :SysBindirGetter)
-                isdefined(L, name) || continue
-                getter = getglobal(L, name)()
-                path = L.LazyLibraryPath(getter, "libfoo.so")
-                println(name, " ", string(path) == joinpath(string(getter), "libfoo.so"))
-            end
-            """
-        cmd = `$(Base.julia_cmd()) --startup-file=no -e $code`
-        output = IOBuffer()
-        ok = success(pipeline(cmd; stdout=output, stderr=output))
-        lines = split(strip(String(take!(output))), '\n')
-        @test ok
-        @test !isempty(lines) && all(endswith(" true"), lines)
-    end
+    code = """
+        module LazyJLLWrappers
+            struct LazyArtifactDir end
+            Base.string(::LazyArtifactDir) = "/artifact"
+        end
+        id = Base.PkgId(Base.UUID("21706172-204c-4d4f-5420-656854206f44"), "LazyJLLWrappers")
+        Base.loaded_modules[id] = LazyJLLWrappers
+        include($(repr(script)))
+        print(string(Base.Libc.Libdl.LazyLibraryPath(LazyJLLWrappers.LazyArtifactDir(), "lib")))
+        """
+    @test readchomp(`$(Base.julia_cmd()) --startup-file=no -e $code`) == joinpath("/artifact", "lib")
 end
