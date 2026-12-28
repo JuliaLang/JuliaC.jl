@@ -133,6 +133,44 @@ On certain builds, `--trim` requires `--experimental` (JuliaC will pass it throu
 
 If you pass `--compile-ccallable` (or set `ImageRecipe.add_ccallables = true`), JuliaC will export `ccallable` entrypoints discovered in your code. This is often used when building libraries intended to be called from C or other languages.
 
+### Experimental build hooks
+
+A trimmed program has no compiler, so code that is normally compiled on demand, such as GPU
+kernels, has to be compiled during the build. With `--trim` on Julia 1.14+, JuliaC calls two
+optional functions of every loaded package and package extension, once per build:
+
+```julia
+function __juliac_prepare__(usermod)
+    # the program has been loaded: add methods or entry points
+end
+
+function __juliac_finalize__(code, usermod)
+    # the code of the program is final: iterate its `(ci, src)`, and fill in objects it uses
+end
+```
+
+`usermod` is the module of the program: the package that is compiled, or `Main` for a script.
+`code` contains the `(Core.CodeInstance, Core.CodeInfo)` pairs that end up in the program,
+including code that is only reachable after JuliaC's own overrides (e.g., the target of a
+`Base.invokelatest` call). It is shared by all hooks, so don't modify it.
+
+A package can thus define methods in `__juliac_prepare__` that refer to mutable placeholders,
+look for these in the code passed to `__juliac_finalize__`, and fill them in.
+
+- `__juliac_finalize__` can't add methods or entry points. It runs after the `atexit` hooks, when
+  Julia's global state (such as the load path, depot path, active project, `Sys.BINDIR` and
+  `stderr`) has been reset, and with finalizers disabled. Read that state and load packages in
+  `__juliac_prepare__`. Packages with an `__init__` become part of the program.
+- Run compilers in another process. It can load the same packages, but doesn't know about methods
+  that were added during the build, or that are defined by a script.
+- For that reason, the build fails if more than one `__juliac_prepare__` hook changes the program,
+  or if `atexit` hooks or finalizers do after a hook did. Any definition counts, as does loading a
+  package, so a hook that always adds methods can't be combined with another one that does. This
+  restriction is provisional. Changes to global variables aren't detected, and finalizer
+  inhibition is task-local (so hooks shouldn't run finalizers in other tasks).
+- The hooks, and the `Core.CodeInstance` and `Core.CodeInfo` objects they get, may change in any
+  release.
+
 ### Platform notes
 
 - macOS/Linux: requires `clang` or `gcc` available on PATH
