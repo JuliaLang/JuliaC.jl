@@ -217,15 +217,6 @@ if !HAS_DEINIT_API
     end
 end
 
-# rebinding `invokelatest` invalidates the frontend's entrypoints, so keep
-# this last to avoid re-inferring JuliaLowering
-if trim_mode != 0
-    @eval Base begin
-        invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
-        const invokelatest = invokelatest_trimmed
-    end
-end
-
 function verify_trim(code, verify_world::UInt)
     Compiler = Base.Compiler
     trim_mode in (TRIM_SAFE, TRIM_UNSAFE_WARN) || return nothing
@@ -289,4 +280,13 @@ end
 # Julia calls this in place of its default pipeline, once this script returns
 if HAS_IMAGE_EMISSION_API
     var"#__write_compiler_output__#" = write_compiler_output
+end
+
+# Rebinding `invokelatest` makes all of JuliaLowering be inferred again to lower any code after
+# it, so keep this at the very end of the script.
+if trim_mode != 0
+    @eval Base begin
+        invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
+        const invokelatest = invokelatest_trimmed
+    end
 end
