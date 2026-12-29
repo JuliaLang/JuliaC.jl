@@ -1,29 +1,28 @@
-# Lightweight terminal spinner
+# Lightweight terminal spinner. Close the returned timer to stop it.
 function _start_spinner(message::String; io::IO=stderr)
     anim_chars = ("◐", "◓", "◑", "◒")
-    finished = Ref(false)
+    t = Timer(0; interval=0.2)
     # Detect whether the output supports carriage return animation
     can_tty = io isa Base.TTY
     term = get(ENV, "TERM", "")
     animate = can_tty && term != "dumb"
     task = Threads.@spawn begin
         idx = 1
-        t = Timer(0; interval=0.2)
         try
             if !animate
                 println(io, message)
                 flush(io)
             end
-            while !finished[]
+            while isopen(t)
                 if animate
                     print(io, '\r', anim_chars[idx], ' ', message)
                     flush(io)
-                    wait(t)
                     idx = idx == length(anim_chars) ? 1 : idx + 1
-                else
-                    wait(t)
                 end
+                wait(t)
             end
+        catch e
+            e isa EOFError || rethrow() # the timer was closed during `wait`
         finally
             close(t)
             if animate
@@ -34,7 +33,7 @@ function _start_spinner(message::String; io::IO=stderr)
             flush(io)
         end
     end
-    return finished, task
+    return t, task
 end
 
 function _absolutize_paths!(x, base)
@@ -267,7 +266,7 @@ function compile_products(recipe::ImageRecipe)
     cmd = addenv(cmd, env_overrides...)
     recipe.verbose && println("Running: $cmd")
     # Show a spinner while the compiler runs (suppressed in quiet mode)
-    (spinner_done, spinner_task) = if recipe.quiet
+    (spinner_timer, spinner_task) = if recipe.quiet
         (nothing, nothing)
     else
         _start_spinner("Compiling...")
@@ -279,7 +278,7 @@ function compile_products(recipe::ImageRecipe)
         end
     finally
         if spinner_task !== nothing
-            spinner_done[] = true
+            close(spinner_timer)
             wait(spinner_task)
         end
     end
