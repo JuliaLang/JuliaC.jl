@@ -11,7 +11,7 @@ let
     # is not bound while juliac builds. CHOLMOD has had no `__init__` since Julia 1.12:
     # SparseArrays registers the allocator on first use.
     if SparseArrays !== nothing && Base.USE_GPL_LIBS && VERSION < v"1.15.0-"
-        @eval SparseArrays.CHOLMOD begin
+        @patch SparseArrays.CHOLMOD begin
             function __init__()
                 ccall((:SuiteSparse_config_malloc_func_set, :libsuitesparseconfig),
                     Cvoid, (Ptr{Cvoid},), cglobal(:jl_malloc, Ptr{Cvoid}))
@@ -28,7 +28,7 @@ let
     Artifacts = find_loaded_root_module(Base.PkgId(
         Base.UUID("56f22d72-fd6d-98f1-02f0-08ddc0907c33"), "Artifacts"))
     if Artifacts !== nothing
-        @eval Artifacts begin
+        @patch Artifacts begin
             function _artifact_str(
                 __module__,
                 artifacts_toml,
@@ -55,7 +55,7 @@ let
     Pkg = find_loaded_root_module(Base.PkgId(
         Base.UUID("44cfe95a-1eb2-52ea-b672-e2afdf69b78f"), "Pkg"))
     if Pkg !== nothing
-        @eval Pkg begin
+        @patch Pkg begin
             __init__() = rand() #TODO, methods that do nothing don't get codegened
         end
     end
@@ -63,7 +63,7 @@ let
     StyledStrings = find_loaded_root_module(Base.PkgId(
         Base.UUID("f489334b-da3d-4c2e-b8f0-e476e12c162b"), "StyledStrings"))
     if StyledStrings !== nothing
-        @eval StyledStrings begin
+        @patch StyledStrings begin
             __init__() = rand()
         end
     end
@@ -71,7 +71,7 @@ let
     Markdown = find_loaded_root_module(Base.PkgId(
         Base.UUID("d6f4376e-aef5-505a-96c1-9c027394607a"), "Markdown"))
     if Markdown !== nothing
-        @eval Markdown begin
+        @patch Markdown begin
             __init__() = rand()
         end
     end
@@ -79,7 +79,7 @@ let
     JuliaSyntaxHighlighting = find_loaded_root_module(Base.PkgId(
         Base.UUID("ac6e5ff7-fb65-4e79-a425-ec3bc9c03011"), "JuliaSyntaxHighlighting"))
     if JuliaSyntaxHighlighting !== nothing
-        @eval JuliaSyntaxHighlighting begin
+        @patch JuliaSyntaxHighlighting begin
             __init__() = rand()
         end
     end
@@ -88,7 +88,7 @@ let
         Base.UUID("3fa0cd96-eef1-5676-8a61-b3b8758bbffb"), "REPL"))
     # registers faces with StyledStrings, on Julia 1.13 and later
     if REPL !== nothing && isdefined(REPL, :History) && isdefined(REPL.History, :__init__)
-        @eval REPL.History begin
+        @patch REPL.History begin
             __init__() = rand()
         end
     end

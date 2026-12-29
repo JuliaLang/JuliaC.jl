@@ -179,42 +179,61 @@ if !HAS_IMAGE_EMISSION_API
     Core.Compiler._verify_trim_world_age[] = verify_world
 end
 
-if trim_mode != 0
-    include(joinpath(scripts_dir, "juliac-trim-base.jl"))
-    include(joinpath(scripts_dir, "juliac-trim-stdlib.jl"))
+# The patches applied below invalidate much of the compiled code in Base and the frontend.
+# Everything from here on runs in the world from before them, so that none of that code has
+# to be compiled again. Only the image itself is inferred in the latest world.
+const toplevel_eval =
+    isdefined(Core, :_toplevel_eval) && Core._toplevel_eval !== nothing ? Core._toplevel_eval : Core.eval
+
+# Like `@eval mod ex`, but keep running the frontend in the world from before the patches.
+macro patch(mod, ex)
+    return Expr(:call, Base.invoke_in_world, :build_world, toplevel_eval, esc(mod),
+                esc(Expr(:quote, ex)))
 end
 
-# Optionally install Libdl overrides to reuse existing loaded libs on absolute dlopen
-if use_loaded_libs
-    include(joinpath(scripts_dir, "juliac-libdl-overrides.jl"))
-end
-
-entrypoint(Base.task_done_hook, (Task,))
-entrypoint(Base.wait, ())
-if isdefined(Base, :poptask)
-    entrypoint(Base.poptask, (Base.StickyWorkqueue,))
-end
-if isdefined(Base, :wait_forever)
-    entrypoint(Base.wait_forever, ())
-end
-entrypoint(Base.trypoptask, (Base.StickyWorkqueue,))
-entrypoint(Base.checktaskempty, ())
-
-if !HAS_DEINIT_API
-    empty!(Core.ARGS)
-    empty!(Base.ARGS)
-    empty!(LOAD_PATH)
-    empty!(DEPOT_PATH)
-    empty!(Base.TOML_CACHE.d)
-    Base.TOML.reinit!(Base.TOML_CACHE.p, "")
-    Base.ACTIVE_PROJECT[] = nothing
-    @eval Base begin
-        PROGRAM_FILE = ""
+function include_patches(name)
+    path = joinpath(scripts_dir, name)
+    for ex in Meta.parseall(read(path, String); filename = path).args
+        ex isa LineNumberNode || toplevel_eval(Main, ex)
     end
-    @eval Sys begin
-        BINDIR = ""
-        STDLIB = ""
+end
+
+function prepare_image()
+    if trim_mode != TRIM_NO
+        # the patches to Base invalidate the most code, so they come last
+        include_patches("juliac-trim-stdlib.jl")
+        include_patches("juliac-trim-base.jl")
     end
+
+    # Optionally install Libdl overrides to reuse existing loaded libs on absolute dlopen
+    use_loaded_libs && include_patches("juliac-libdl-overrides.jl")
+
+    entrypoint(Base.task_done_hook, (Task,))
+    entrypoint(Base.wait, ())
+    isdefined(Base, :poptask) && entrypoint(Base.poptask, (Base.StickyWorkqueue,))
+    isdefined(Base, :wait_forever) && entrypoint(Base.wait_forever, ())
+    entrypoint(Base.trypoptask, (Base.StickyWorkqueue,))
+    entrypoint(Base.checktaskempty, ())
+
+    if !HAS_DEINIT_API
+        empty!(Core.ARGS)
+        empty!(Base.ARGS)
+        empty!(LOAD_PATH)
+        empty!(DEPOT_PATH)
+        empty!(Base.TOML_CACHE.d)
+        Base.TOML.reinit!(Base.TOML_CACHE.p, "")
+        Base.ACTIVE_PROJECT[] = nothing
+        toplevel_eval(Base, :(PROGRAM_FILE = ""))
+        toplevel_eval(Sys, :(BINDIR = ""; STDLIB = ""))
+    end
+
+    if trim_mode != TRIM_NO
+        toplevel_eval(Base, quote
+            invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
+            const invokelatest = invokelatest_trimmed
+        end)
+    end
+    return nothing
 end
 
 function verify_trim(code, verify_world::UInt)
@@ -244,6 +263,7 @@ end
 # Modified version of Compiler.write_compiler_output (default image pipeline) with trim
 # verification + image strip features enabled.
 function write_compiler_output()
+    prepare_image()
     Compiler = Base.Compiler
     opts = Base.JLOptions()
     path(p::Ptr{UInt8}) = p == C_NULL ? nothing : unsafe_string(p)
@@ -277,16 +297,10 @@ function write_compiler_output()
     return nothing
 end
 
-# Julia calls this in place of its default pipeline, once this script returns
+const build_world = Base.get_world_counter()
 if HAS_IMAGE_EMISSION_API
-    var"#__write_compiler_output__#" = write_compiler_output
-end
-
-# Rebinding `invokelatest` makes all of JuliaLowering be inferred again to lower any code after
-# it, so keep this at the very end of the script.
-if trim_mode != 0
-    @eval Base begin
-        invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
-        const invokelatest = invokelatest_trimmed
-    end
+    # Julia calls this in place of its default pipeline, once this script returns
+    var"#__write_compiler_output__#" = () -> Base.invoke_in_world(build_world, write_compiler_output)
+else
+    Base.invoke_in_world(build_world, prepare_image)
 end

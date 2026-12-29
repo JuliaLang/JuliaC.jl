@@ -2,7 +2,7 @@
 
 # Patches to Base needed for trimming
 
-@eval Core begin
+@patch Core begin
     DomainError(@nospecialize(val), @nospecialize(msg::AbstractString)) = (@noinline; $(Expr(:new, :DomainError, :val, :msg)))
 end
 
@@ -11,7 +11,7 @@ end
 # On Unix, this parses the terminfo database. Only rule out terminals that announce
 # themselves as dumb.
 if !Sys.iswindows()
-    @eval Base ttyhascolor() = !(get(ENV, "TERM", "") in ("", "dumb"))
+    @patch Base ttyhascolor() = !(get(ENV, "TERM", "") in ("", "dumb"))
 end
 
 # Stub the ^C listener task out of trimmed binaries, on Julia versions
@@ -19,10 +19,10 @@ end
 # performs the Julia-side delivery; a trimmed binary has no interactive
 # episode to deliver to).
 if isdefined(Base, :start_sigint_listener)
-    @eval Base start_sigint_listener() = nothing
+    @patch Base start_sigint_listener() = nothing
 end
 
-@eval Base begin
+@patch Base begin
     show(io::IO, ::Colon) = print(io, "Colon()")
     depwarn(msg, funcsym; force::Bool=false) = nothing
     _assert_tostring(msg) = ""
@@ -171,7 +171,7 @@ end
 
 # Used for LinearAlgebre ldiv with SVD
 for s in [:searchsortedfirst, :searchsortedlast, :searchsorted]
-    @eval Base.Sort begin
+    @patch Base.Sort begin
         # identical to existing Base def. but specializes on `lt` / `by`
         $s(v::AbstractVector, x, o::Ordering) = $s(v,x,firstindex(v),lastindex(v),o)
         $s(v::AbstractVector, x;
@@ -179,7 +179,7 @@ for s in [:searchsortedfirst, :searchsortedlast, :searchsorted]
             $s(v,x,ord(lt,by,rev,order))
     end
 end
-@eval Base.GMP begin
+@patch Base.GMP begin
     # GMP's setup, without its version check
     function _setup_gmp()
         try
@@ -217,12 +217,12 @@ end
         end
     end
 end
-@eval Base.Sort begin
+@patch Base.Sort begin
     issorted(itr;
         lt::T=isless, by::F=identity, rev::Union{Bool,Nothing}=nothing, order::Ordering=Forward) where {T,F} =
         issorted(itr, ord(lt,by,rev,order))
 end
-@eval Base.TOML begin
+@patch Base.TOML begin
     function try_return_datetime(p, year, month, day, h, m, s, ms)
         return DateTime(year, month, day, h, m, s, ms)
     end
@@ -242,11 +242,11 @@ end
     end
 end
 
-@eval Base.CoreLogging begin
+@patch Base.CoreLogging begin
     @inline current_logger_for_env(std_level::LogLevel, group, _module) = nothing
 end
 
-@eval Base.Libc.Libdl begin
+@patch Base.Libc.Libdl begin
     if isdefined(@__MODULE__, :LazyLibraryCallback)
         # `--trim` compiles all `LazyLibraryCallback`s, so only those are callable
         @noinline function _invoke_on_load_callback(@nospecialize(cb))
