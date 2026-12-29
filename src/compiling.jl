@@ -306,10 +306,11 @@ function compile_products(recipe::ImageRecipe)
     push!(recipe.extra_objects, obj)
 end
 
-const _SUPPORTED_JL_OPTIONS = Set([
-    "handle-signals",
-    "threads",
-])
+const _SUPPORTED_JL_OPTIONS = let options = ["handle-signals", "threads", "gcthreads", "heap-size-hint"]
+    hasfield(Base.JLOptions, :heap_target_increment) && push!(options, "heap-target-increment")
+    hasfield(Base.JLOptions, :hard_heap_limit) && push!(options, "hard-heap-limit")
+    options
+end
 
 """
 Validate that all keys in `jl_options` are supported option names.
@@ -318,7 +319,7 @@ Option names match Julia CLI flags (e.g. `handle-signals`, `threads`).
 function _validate_jl_options(jl_options::Dict{String,String})
     for key in keys(jl_options)
         if key ∉ _SUPPORTED_JL_OPTIONS
-            error("Unsupported jl_options key: \"$key\". Supported keys are: $(join(sort(collect(_SUPPORTED_JL_OPTIONS)), ", "))")
+            error("Unsupported jl_options key: \"$key\". Supported keys are: $(join(_SUPPORTED_JL_OPTIONS, ", "))")
         end
     end
 end
@@ -331,8 +332,7 @@ The boilerplate C code lives in `scripts/juliac-jl-options-shim.c` and
 `#include`s a generated `juliac-jl-options-body.h` containing the argv
 string literals.
 
-After compilation, links the shim into a trivial executable and runs it
-to validate that `jl_parse_opts` accepts the options. This catches invalid
+Run Julia in a separate process with the same flags to validate their values. This catches invalid
 values at compile time rather than at load time.
 
 Returns the path to the compiled object file.
