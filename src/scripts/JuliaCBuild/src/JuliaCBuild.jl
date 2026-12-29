@@ -161,11 +161,13 @@ end
 if Base.generating_output(#= incremental =# true)
     if HAS_IMAGE_EMISSION_API
         precompile(write_compiler_output, (UInt8, String, Bool, UInt))
-        # `__finish_build` has reset `stderr` to this type by the time the verifier runs
-        precompile(Base.Compiler.TrimVerifier.verify_typeinf_trim, (Core.CoreSTDERR, Vector{Any}, Bool))
+        verifier = Base.Compiler.TrimVerifier.verify_typeinf_trim
     else
         precompile(prepare_image, (UInt8, String, Bool))
+        verifier = Base.Compiler.verify_typeinf_trim # called by Julia
     end
+    # `stderr` has been reset to this type by the time the verifier runs
+    precompile(verifier, (Core.CoreSTDERR, Vector{Any}, Bool))
 end
 
 end # module JuliaCBuild
