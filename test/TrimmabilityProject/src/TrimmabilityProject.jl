@@ -3,6 +3,7 @@ module TrimmabilityProject
 
 using HostCPUFeatures
 using LinearAlgebra
+using Pkg: Pkg # with REPL, loads Pkg's REPL extension
 using REPL: REPL # only loaded, as packages do to avoid invalidations
 using Sockets
 
