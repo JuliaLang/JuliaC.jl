@@ -258,6 +258,11 @@ function compile_products(recipe::ImageRecipe)
         cmd = `$cmd --export-abi $(recipe.export_abi)`
     end
 
+    # Always compile the jl_options shim so that jl_parse_opts runs consistently, even when no
+    # explicit options are provided. This does not depend on the image, so do it meanwhile.
+    isempty(recipe.jl_options) || _validate_jl_options(recipe.jl_options)
+    shim_task = Threads.@spawn _compile_jl_options_shim(recipe.jl_options; verbose=recipe.verbose)
+
     # Threading
     cmd = addenv(cmd, env_overrides...)
     recipe.verbose && println("Running: $cmd")
@@ -297,12 +302,11 @@ function compile_products(recipe::ImageRecipe)
         end
         push!(recipe.extra_objects, obj)
     end
-    # Always compile the jl_options shim so that jl_parse_opts runs
-    # consistently, even when no explicit options are provided.
-    if !isempty(recipe.jl_options)
-        _validate_jl_options(recipe.jl_options)
+    obj = try
+        fetch(shim_task)
+    catch e
+        e isa TaskFailedException ? throw(e.task.exception) : rethrow()
     end
-    obj = _compile_jl_options_shim(recipe.jl_options; verbose=recipe.verbose)
     push!(recipe.extra_objects, obj)
 end
 
