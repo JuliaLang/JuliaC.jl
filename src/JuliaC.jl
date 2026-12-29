@@ -100,6 +100,8 @@ function _print_usage(io::IO=stdout)
     println(io, "  --project <path>            Project to instantiate/precompile")
     println(io, "  --cpu-target <target>       CPU target or list of targets to compile for.")
     println(io, "                              Overrides JULIA_CPU_TARGET.")
+    println(io, "  -O<0-3>                     Optimization level (default 2). Lower levels build faster,")
+    println(io, "                              for use during development.")
     println(io, "  --bundle <dir>              Bundle libjulia, stdlibs, and artifacts")
     println(io, "  --bundle-lazy-artifacts     Also bundle lazy artifacts (off by default)")
     println(io, "  --privatize[=<salt>]        Privatize bundled libjulia (Unix), optionally with an explicit salt")
@@ -156,6 +158,8 @@ function _parse_cli_args(args::Vector{String})
         elseif arg == "--trim"
             image_recipe.trim_mode = "safe"
         elseif arg == "--experimental"
+            push!(image_recipe.julia_args, arg)
+        elseif occursin(r"^-O[0-3]$", arg)
             push!(image_recipe.julia_args, arg)
         elseif arg == "--compile-ccallable"
             image_recipe.add_ccallables = true
