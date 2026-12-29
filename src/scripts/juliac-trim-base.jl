@@ -263,8 +263,8 @@ end
 
     @noinline _throw_unsupported_path_piece(@nospecialize(p)) = error(
         "LazyLibraryPath path segment of type `", typeof(p).name.name,
-        "` is not supported under --trim; pieces must be String, ",
-        "SubString{String}, or PrivateShlibdirGetter"
+        "` is not supported under --trim; pieces must be String, SubString{String}, ",
+        "PrivateShlibdirGetter, SysBindirGetter or LazyJLLWrappers.LazyArtifactDir"
     )
 
     if isdefined(@__MODULE__, :_lazy_library_path_string)
@@ -277,6 +277,20 @@ end
                   "or a LazyLibraryCallback that returns the path")
     end
 
+    # Julia's directories: `SysBindirGetter` on 1.12, `PrivateShlibdirGetter` later
+    # (`Union{}` where absent)
+    const _PrivateShlibdirGetter = isdefined(@__MODULE__, :PrivateShlibdirGetter) ?
+        getglobal(@__MODULE__, :PrivateShlibdirGetter) : Union{}
+    const _SysBindirGetter = isdefined(@__MODULE__, :SysBindirGetter) ?
+        getglobal(@__MODULE__, :SysBindirGetter) : Union{}
+
+    # an artifact directory of a JLL made with LazyJLLWrappers, if the program loads it
+    const _LazyArtifactDir = $(let id = Base.PkgId(Base.UUID("21706172-204c-4d4f-5420-656854206f44"),
+                                                  "LazyJLLWrappers")
+        m = get(Base.loaded_modules, id, nothing)
+        m !== nothing && isdefined(m, :LazyArtifactDir) ? getglobal(m, :LazyArtifactDir) : Union{}
+    end)
+
     function Base.string(llp::LazyLibraryPath)
         n = nfields(llp.pieces)
         parts = Vector{String}(undef, n)
@@ -284,7 +298,9 @@ end
             p = getfield(llp.pieces, i)
             parts[i] = p isa String                ? p :
                        p isa SubString{String}     ? String(p) :
-                       p isa PrivateShlibdirGetter ? string(p) :
+                       p isa _PrivateShlibdirGetter ? string(p)::String :
+                       p isa _SysBindirGetter      ? string(p)::String :
+                       p isa _LazyArtifactDir      ? string(p)::String :
                        _throw_unsupported_path_piece(p)
         end
         return joinpath(parts)

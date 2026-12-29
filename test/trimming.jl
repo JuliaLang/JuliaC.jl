@@ -126,3 +126,19 @@ end
     @test output[1] == "Sum of copied values: 6.000000"
     @test output[2] == "Count of same vectors: 1"
 end
+
+@testset "Trimming: LazyJLLWrappers' artifact directories in library paths" begin
+    # a stand-in for LazyJLLWrappers, registered under its package id
+    script = joinpath(pkgdir(JuliaC), "src", "scripts", "juliac-trim-base.jl")
+    code = """
+        module LazyJLLWrappers
+            struct LazyArtifactDir end
+            Base.string(::LazyArtifactDir) = "/artifact"
+        end
+        id = Base.PkgId(Base.UUID("21706172-204c-4d4f-5420-656854206f44"), "LazyJLLWrappers")
+        Base.loaded_modules[id] = LazyJLLWrappers
+        include($(repr(script)))
+        print(string(Base.Libc.Libdl.LazyLibraryPath(LazyJLLWrappers.LazyArtifactDir(), "lib")))
+        """
+    @test readchomp(`$(Base.julia_cmd()) --startup-file=no -e $code`) == joinpath("/artifact", "lib")
+end
