@@ -219,7 +219,12 @@ function compile_products(recipe::ImageRecipe)
     end
 
     jit_target = recipe.cpu_target === nothing ? nothing : first_cpu_target(recipe.cpu_target)
-    inst_cmd = addenv(`$(build_julia_cmd(cpu_target=jit_target)) --project=$project_arg -e "using Pkg; Pkg.instantiate(); Pkg.precompile()"`,
+    inst_code = "using Pkg; Pkg.instantiate(); Pkg.precompile()"
+    if is_trim_enabled(recipe)
+        # precompile the package that the build script loads
+        inst_code *= "; include($(repr(joinpath(SCRIPTS_DIR, "load-JuliaCBuild.jl"))))"
+    end
+    inst_cmd = addenv(`$(build_julia_cmd(cpu_target=jit_target)) --project=$project_arg -e $inst_code`,
                       env_overrides...)
     recipe.verbose && println("Running: $inst_cmd")
     precompile_time = time_ns()
