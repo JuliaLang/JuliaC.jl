@@ -263,6 +263,9 @@ end
 # Modified version of Compiler.write_compiler_output (default image pipeline) with trim
 # verification + image strip features enabled.
 function write_compiler_output()
+    # Julia calls these in the latest world when it exits, where they would be inferred again.
+    # Lowered here, since the frontend cannot be used after `__finish_build`.
+    exit_stubs = Meta.lower(Base, :(_postoutput() = nothing; _atexit(exitcode::Cint) = nothing))
     prepare_image()
     Compiler = Base.Compiler
     opts = Base.JLOptions()
@@ -292,8 +295,11 @@ function write_compiler_output()
     # Emit a combined (no split .ji) image
     heap = Compiler.serialize_heap(code, native; trim, strip_ir,
                                    strip_metadata = opts.strip_metadata != 0)
+    # The heap is saved and the `atexit` hooks have run, so these no longer affect anything else
+    trim && toplevel_eval(Base, exit_stubs)
     Compiler.write_image!(heap, native; o = path(opts.outputo), bc = path(opts.outputbc))
     GC.enable_finalizers(true)
+    trim && Base._postoutput() # still the original here
     return nothing
 end
 
