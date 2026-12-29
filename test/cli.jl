@@ -262,6 +262,7 @@ end
         "--project=$TEST_LIB_PROJ", # Test both --project= and --project <arg> forms
         "--compile-ccallable",
         "--experimental",
+        "-O1",
         "--trim",
         "--cpu-target=generic;haswell,clone_all",
         TEST_LIB_SRC,
@@ -272,6 +273,7 @@ end
     @test img2.output_type == "--output-lib"
     @test img2.add_ccallables
     @test "--experimental" in img2.julia_args
+    @test "-O1" in img2.julia_args
     @test img2.trim_mode == "safe"
     @test link2.outname == joinpath(outdir, "mylib")
     @test bun2.output_dir == outdir

@@ -1,29 +1,28 @@
-# Lightweight terminal spinner
+# Lightweight terminal spinner. Close the returned timer to stop it.
 function _start_spinner(message::String; io::IO=stderr)
     anim_chars = ("◐", "◓", "◑", "◒")
-    finished = Ref(false)
+    t = Timer(0; interval=0.2)
     # Detect whether the output supports carriage return animation
     can_tty = io isa Base.TTY
     term = get(ENV, "TERM", "")
     animate = can_tty && term != "dumb"
     task = Threads.@spawn begin
         idx = 1
-        t = Timer(0; interval=0.2)
         try
             if !animate
                 println(io, message)
                 flush(io)
             end
-            while !finished[]
+            while isopen(t)
                 if animate
                     print(io, '\r', anim_chars[idx], ' ', message)
                     flush(io)
-                    wait(t)
                     idx = idx == length(anim_chars) ? 1 : idx + 1
-                else
-                    wait(t)
                 end
+                wait(t)
             end
+        catch e
+            e isa EOFError || rethrow() # the timer was closed during `wait`
         finally
             close(t)
             if animate
@@ -34,7 +33,7 @@ function _start_spinner(message::String; io::IO=stderr)
             flush(io)
         end
     end
-    return finished, task
+    return t, task
 end
 
 function _absolutize_paths!(x, base)
@@ -220,7 +219,12 @@ function compile_products(recipe::ImageRecipe)
     end
 
     jit_target = recipe.cpu_target === nothing ? nothing : first_cpu_target(recipe.cpu_target)
-    inst_cmd = addenv(`$(build_julia_cmd(cpu_target=jit_target)) --project=$project_arg -e "using Pkg; Pkg.instantiate(); Pkg.precompile()"`,
+    inst_code = "using Pkg; Pkg.instantiate(); Pkg.precompile()"
+    if is_trim_enabled(recipe)
+        # precompile the package that the build script loads
+        inst_code *= "; include($(repr(joinpath(SCRIPTS_DIR, "load-JuliaCBuild.jl"))))"
+    end
+    inst_cmd = addenv(`$(build_julia_cmd(cpu_target=jit_target)) --project=$project_arg -e $inst_code`,
                       env_overrides...)
     recipe.verbose && println("Running: $inst_cmd")
     precompile_time = time_ns()
@@ -258,11 +262,16 @@ function compile_products(recipe::ImageRecipe)
         cmd = `$cmd --export-abi $(recipe.export_abi)`
     end
 
+    # Always compile the jl_options shim so that jl_parse_opts runs consistently, even when no
+    # explicit options are provided. This does not depend on the image, so do it meanwhile.
+    isempty(recipe.jl_options) || _validate_jl_options(recipe.jl_options)
+    shim_task = Threads.@spawn _compile_jl_options_shim(recipe.jl_options; verbose=recipe.verbose)
+
     # Threading
     cmd = addenv(cmd, env_overrides...)
     recipe.verbose && println("Running: $cmd")
     # Show a spinner while the compiler runs (suppressed in quiet mode)
-    (spinner_done, spinner_task) = if recipe.quiet
+    (spinner_timer, spinner_task) = if recipe.quiet
         (nothing, nothing)
     else
         _start_spinner("Compiling...")
@@ -274,7 +283,7 @@ function compile_products(recipe::ImageRecipe)
         end
     finally
         if spinner_task !== nothing
-            spinner_done[] = true
+            close(spinner_timer)
             wait(spinner_task)
         end
     end
@@ -297,12 +306,11 @@ function compile_products(recipe::ImageRecipe)
         end
         push!(recipe.extra_objects, obj)
     end
-    # Always compile the jl_options shim so that jl_parse_opts runs
-    # consistently, even when no explicit options are provided.
-    if !isempty(recipe.jl_options)
-        _validate_jl_options(recipe.jl_options)
+    obj = try
+        fetch(shim_task)
+    catch e
+        e isa TaskFailedException ? throw(e.task.exception) : rethrow()
     end
-    obj = _compile_jl_options_shim(recipe.jl_options; verbose=recipe.verbose)
     push!(recipe.extra_objects, obj)
 end
 
