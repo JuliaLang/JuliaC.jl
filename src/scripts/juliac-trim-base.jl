@@ -33,6 +33,17 @@ end
     set_active_project(projfile::Union{AbstractString,Nothing}) = ACTIVE_PROJECT[] = projfile
     disable_library_threading() = nothing
     start_profile_listener() = nothing
+    # report a failed task without `stderr` and `showerror`: only its exception, statically shown
+    # (newer Julia reports through `report_task_failure`, older `errormonitor` reports itself)
+    if !isdefined(@__MODULE__, :report_task_failure)
+        function errormonitor(t::Task)
+            t2 = Task(() -> (istaskfailed(t) && report_task_failure(t); nothing))
+            t2.sticky = false
+            _wait2(t, t2)
+            return t
+        end
+    end
+    report_task_failure(t::Task) = (showerror_nostdio(t.result, "Unhandled Task ERROR"); nothing)
     function sprint(f::F, args::Vararg{Any,N}; context=nothing, sizehint::Integer=0) where {F<:Function,N}
         s = IOBuffer(sizehint=sizehint)
         if context isa Tuple

@@ -60,9 +60,11 @@ end
     # 7. nested reductions with `init` inside a generator reduction
     # 8. regular expressions
     # 9. a matrix product through BLAS
-    output = readchomp(`$actual_exe arg1 arg2`)
+    # 10. a task that failed, which `errormonitor` reports on stderr
+    errors = IOBuffer()
+    output = readchomp(pipeline(`$actual_exe arg1 arg2`; stderr = errors))
     lines = split(output, '\n')
-    @test length(lines) >= 9
+    @test length(lines) >= 10
     @test lines[1] == "Hello, world!"
     @test lines[2] == actual_exe  # PROGRAM_FILE
     @test lines[3] == "arg1"
@@ -72,6 +74,11 @@ end
     @test lines[7] == "nested reductions: 2 9.0"
     @test lines[8] == "regex: julia a#b#c# 4 true"
     @test lines[9] == "blas: 32.0"
+    @test lines[10] == "monitored task failed: true"
+    # (this task's body doesn't run in programs trimmed with Julia 1.12)
+    report = String(take!(errors))
+    @test occursin("Unhandled Task ERROR", report) skip = VERSION < v"1.13"
+    @test occursin("monitored task failed with 2 arguments", report) skip = VERSION < v"1.13"
 
     # stdlib JLL libraries the app uses, which on Windows are in `Sys.BINDIR`
     bundled = Set{String}()

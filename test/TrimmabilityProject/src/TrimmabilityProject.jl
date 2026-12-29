@@ -133,6 +133,14 @@ function @main(args::Vector{String})::Cint
     println(Core.stdout, _test_regex())
     println(Core.stdout, _test_blas())
 
+    # a failed task that `errormonitor` reports on stderr, after which the program goes on
+    # (trimming only compiles the body because it captures a variable)
+    msg = string("monitored task failed with ", length(args), " arguments")
+    t = errormonitor(@async error(msg))
+    try wait(t) catch end
+    sleep(0.5) # let the monitor report
+    println(Core.stdout, "monitored task failed: ", istaskfailed(t))
+
     try
         sock = connect("localhost", 4900)
         if isopen(sock)
