@@ -211,7 +211,10 @@ function prepare_image()
     entrypoint(Base.task_done_hook, (Task,))
     entrypoint(Base.wait, ())
     isdefined(Base, :poptask) && entrypoint(Base.poptask, (Base.StickyWorkqueue,))
-    isdefined(Base, :wait_forever) && entrypoint(Base.wait_forever, ())
+    # a patch adds this on older Julia versions, so it may not exist in the current world
+    if Base.invokelatest(isdefined, Base, :wait_forever)
+        entrypoint(Base.invokelatest(getglobal, Base, :wait_forever), ())
+    end
     entrypoint(Base.trypoptask, (Base.StickyWorkqueue,))
     entrypoint(Base.checktaskempty, ())
 
