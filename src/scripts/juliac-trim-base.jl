@@ -1,12 +1,16 @@
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
 # Patches to Base needed for trimming
+#
+# Where possible, `JuliaCBuild` loads these as overlays (see `overlays.jl` there), which only
+# exist for the code that ends up in the image. So this can only contain methods, and none that
+# the runtime calls: those go in `juliac-trim-runtime.jl`.
 
 @patch Core begin
     DomainError(@nospecialize(val), @nospecialize(msg::AbstractString)) = (@noinline; $(Expr(:new, :DomainError, :val, :msg)))
 end
 
-(f::Base.RedirectStdStream)(io::Core.CoreSTDOUT) = Base._redirect_io_global(io, f.unix_fd)
+@patch Base (f::RedirectStdStream)(io::Core.CoreSTDOUT) = _redirect_io_global(io, f.unix_fd)
 
 # On Unix, this parses the terminfo database. Only rule out terminals that announce
 # themselves as dumb.
@@ -27,7 +31,6 @@ end
     depwarn(msg, funcsym; force::Bool=false) = nothing
     _assert_tostring(msg) = ""
     reinit_stdio() = nothing
-    wait_forever() = while true; wait(); end
     JuliaSyntax.enable_in_core!() = nothing
     init_active_project() = ACTIVE_PROJECT[] = nothing
     set_active_project(projfile::Union{AbstractString,Nothing}) = ACTIVE_PROJECT[] = projfile
@@ -127,7 +130,7 @@ end
     mapreduce_empty(::typeof(abs), op::F, T) where {F}     = abs(reduce_empty(op, T))
     mapreduce_empty(::typeof(abs2), op::F, T) where {F}    = abs2(reduce_empty(op, T))
 
-    # @noinline in front of function makes the setfield! not work properly
+    # @noinline in front of function makes the setfield! in `set_max_args` not work properly
     function throw_eachindex_mismatch_indices(::IndexLinear, inds...)
         @noinline 
         throw(DimensionMismatch("all inputs to eachindex must have the same indices"))
@@ -136,22 +139,6 @@ end
         @noinline
         throw(DimensionMismatch("all inputs to eachindex must have the same axes"))
     end
-    setfield!(typeof(throw_boundserror).name, :max_args, Int32(5), :monotonic)
-    setfield!(typeof(throw_eachindex_mismatch_indices).name, :max_args, Int32(5), :monotonic)
-    setfield!(typeof(Base.print).name, :max_args, Int32(10), :monotonic)
-    setfield!(typeof(Base.println).name, :max_args, Int32(10), :monotonic)
-    setfield!(typeof(Base.print_to_string).name, :max_args, Int32(10), :monotonic)
-    if @isdefined(_throw_boundserror_indices)
-        setfield!(typeof(_throw_boundserror_indices).name, :max_args, Int32(5), :monotonic)
-    end
-
-    # not `--trim`-compatible if these resolve to a Varargs{...} specialization, primarily
-    # due to `Core._apply_iterate` having no dispatch-resolved form (#57830)
-    setfield!(typeof(_cat).name, :max_args, Int32(10), :monotonic)
-    setfield!(typeof(__cat).name, :max_args, Int32(10), :monotonic)
-    setfield!(typeof(__cat_offset!).name, :max_args, Int32(10), :monotonic)
-    setfield!(typeof(cat_size_shape).name, :max_args, Int32(10), :monotonic)
-    setfield!(typeof(_cat_size_shape).name, :max_args, Int32(10), :monotonic)
 
     # vcat / hcat / hvcat / hvncat / cat all use this
     unwrap_val(dims) = dims
@@ -177,44 +164,6 @@ for s in [:searchsortedfirst, :searchsortedlast, :searchsorted]
         $s(v::AbstractVector, x;
             lt::T=isless, by::F=identity, rev::Union{Bool,Nothing}=nothing, order::Ordering=Forward) where {T,F} =
             $s(v,x,ord(lt,by,rev,order))
-    end
-end
-@patch Base.GMP begin
-    # GMP's setup, without its version check
-    function _setup_gmp()
-        try
-            ccall((:__gmp_set_memory_functions, libgmp), Cvoid,
-                (Ptr{Cvoid},Ptr{Cvoid},Ptr{Cvoid}),
-                cglobal(:jl_gc_counted_malloc),
-                cglobal(:jl_gc_counted_realloc_with_old_size),
-                cglobal(:jl_gc_counted_free_with_size))
-        catch ex
-            Base.showerror_nostdio(ex, "WARNING: Error during initialization of module GMP")
-        end
-        # This only works with a patched version of GMP, ignore otherwise
-        try
-            ccall((:__gmp_set_alloc_overflow_function, libgmp), Cvoid,
-                (Ptr{Cvoid},),
-                cglobal(:jl_throw_out_of_memory_error))
-            ALLOC_OVERFLOW_FUNCTION[] = true
-        catch ex
-            # ErrorException("ccall: could not find function...")
-            if !(ex isa ErrorException)
-                rethrow()
-            end
-        end
-        return nothing
-    end
-
-    if isdefined(@__MODULE__, :GMPOnLoad)
-        # GMP is set up when `libgmp` is first loaded
-        (::GMPOnLoad)() = _setup_gmp()
-    else
-        function __init__()
-            _setup_gmp()
-            ZERO.alloc, ZERO.size, ZERO.d = 0, 0, C_NULL
-            ONE.alloc, ONE.size, ONE.d = 1, 1, pointer(_ONE)
-        end
     end
 end
 @patch Base.Sort begin
@@ -247,15 +196,6 @@ end
 end
 
 @patch Base.Libc.Libdl begin
-    if isdefined(@__MODULE__, :LazyLibraryCallback)
-        # `--trim` compiles all `LazyLibraryCallback`s, so only those are callable
-        @noinline function _invoke_on_load_callback(@nospecialize(cb))
-            cb isa LazyLibraryCallback || _throw_unsupported_on_load_callback(cb)
-            return cb()
-        end
-    else
-        @noinline _invoke_on_load_callback(@nospecialize(cb)) = _throw_unsupported_on_load_callback(cb)
-    end
     @noinline _throw_unsupported_on_load_callback(@nospecialize(cb)) = error(
         "LazyLibrary on_load_callback of type `", typeof(cb).name.name,
         "` is not supported under --trim; it must be a `Libdl.LazyLibraryCallback`"
@@ -266,8 +206,24 @@ end
         "` is not supported under --trim; pieces must be String, ",
         "SubString{String}, or PrivateShlibdirGetter"
     )
+end
 
-    if isdefined(@__MODULE__, :_lazy_library_path_string)
+if isdefined(Base.Libc.Libdl, :LazyLibraryCallback)
+    @patch Base.Libc.Libdl begin
+        # `--trim` compiles all `LazyLibraryCallback`s, so only those are callable
+        @noinline function _invoke_on_load_callback(@nospecialize(cb))
+            cb isa LazyLibraryCallback || _throw_unsupported_on_load_callback(cb)
+            return cb()
+        end
+    end
+else
+    @patch Base.Libc.Libdl begin
+        @noinline _invoke_on_load_callback(@nospecialize(cb)) = _throw_unsupported_on_load_callback(cb)
+    end
+end
+
+if isdefined(Base.Libc.Libdl, :_lazy_library_path_string)
+    @patch Base.Libc.Libdl begin
         @noinline _lazy_library_path_string(@nospecialize(path)) =
             path isa String              ? path :
             path isa LazyLibraryPath     ? string(path) :
@@ -276,7 +232,9 @@ end
                   "` is not supported under --trim; it must be a String, a LazyLibraryPath, ",
                   "or a LazyLibraryCallback that returns the path")
     end
+end
 
+@patch Base.Libc.Libdl begin
     function Base.string(llp::LazyLibraryPath)
         n = nfields(llp.pieces)
         parts = Vector{String}(undef, n)

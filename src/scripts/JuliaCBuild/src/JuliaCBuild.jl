@@ -43,11 +43,33 @@ function include_patches(scripts_dir::String, name::String)
     end
 end
 
+# Limit how many arguments these functions specialize on. They are not `--trim`-compatible if
+# they resolve to a Varargs{...} specialization, primarily due to `Core._apply_iterate` having
+# no dispatch-resolved form (JuliaLang/julia#57830)
+const MAX_ARGS = Pair{Symbol,Int32}[
+    :throw_boundserror => 5, :_throw_boundserror_indices => 5, :throw_eachindex_mismatch_indices => 5,
+    :print => 10, :println => 10, :print_to_string => 10,
+    :_cat => 10, :__cat => 10, :__cat_offset! => 10, :cat_size_shape => 10, :_cat_size_shape => 10,
+]
+function set_max_args()
+    for (name, n) in MAX_ARGS
+        isdefined(Base, name) || continue
+        setfield!(typeof(getglobal(Base, name)).name, :max_args, n, :monotonic)
+    end
+end
+
+# As a package, this contains the trim patches as overlays, with Base code inferred with them
+const USE_OVERLAYS = HAS_IMAGE_EMISSION_API && parentmodule(@__MODULE__) === @__MODULE__
+USE_OVERLAYS && include("overlays.jl")
+
 function prepare_image(trim_mode::UInt8, scripts_dir::String, use_loaded_libs::Bool)
     if trim_mode != TRIM_NO
+        # first, since older Julia versions compile Base code again while loading the patches
+        set_max_args()
         # the patches to Base invalidate the most code, so they come last
         include_patches(scripts_dir, "juliac-trim-stdlib.jl")
-        include_patches(scripts_dir, "juliac-trim-base.jl")
+        include_patches(scripts_dir, "juliac-trim-runtime.jl")
+        USE_OVERLAYS || include_patches(scripts_dir, "juliac-trim-base.jl")
     end
 
     # Optionally install Libdl overrides to reuse existing loaded libs on absolute dlopen
@@ -75,7 +97,7 @@ function prepare_image(trim_mode::UInt8, scripts_dir::String, use_loaded_libs::B
         toplevel_eval(Sys, :(BINDIR = ""; STDLIB = ""))
     end
 
-    if trim_mode != TRIM_NO
+    if trim_mode != TRIM_NO && !USE_OVERLAYS
         toplevel_eval(Base, quote
             invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
             const invokelatest = invokelatest_trimmed
@@ -132,7 +154,11 @@ function write_compiler_output(trim_mode::UInt8, scripts_dir::String, use_loaded
 
     trim = trim_mode != TRIM_NO
     compile_all = opts.compile_enabled == Base.JL_OPTIONS_COMPILE_ALL
-    code = Compiler.collect_and_infer_code(inference_worlds(trim); trim, compile_all)
+    code = if trim && USE_OVERLAYS
+        collect_and_infer_trimmed()
+    else
+        Compiler.collect_and_infer_code(inference_worlds(trim); trim, compile_all)
+    end
 
     # Check that the code can be trimmed, in the world from before the overrides above
     verify_trim(code, trim_mode, verify_world)
@@ -155,6 +181,7 @@ end
 "Call `f(args...)` in the world from before any patches"
 function run(f, args...)
     build_world[] = Base.get_world_counter()
+    USE_OVERLAYS && invalidate_for_new_methods()
     return Base.invoke_in_world(build_world[], f, args...)
 end
 
@@ -167,6 +194,7 @@ if Base.generating_output(#= incremental =# true)
         verifier = Base.Compiler.verify_typeinf_trim # called by Julia
     end
     # `stderr` has been reset to this type by the time the verifier runs
+    USE_OVERLAYS && include("workload.jl")
     precompile(verifier, (Core.CoreSTDERR, Vector{Any}, Bool))
 end
 

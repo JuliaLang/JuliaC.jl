@@ -94,6 +94,7 @@ else
     include(joinpath(scripts_dir, "JuliaCBuild", "src", "JuliaCBuild.jl"))
 end
 using .JuliaCBuild: @patch
+JuliaCBuild.USE_OVERLAYS && (JuliaCBuild.load_world[] = Base.get_world_counter())
 
 # Load user code
 

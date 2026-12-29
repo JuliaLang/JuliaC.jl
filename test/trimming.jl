@@ -82,6 +82,30 @@ end
     @test any(f -> startswith(f, "libopenblas"), bundled)
 end
 
+@testset "Trimming: methods more specific than a trim patch" begin
+    exeout = joinpath(mktempdir(), "specialized")
+    img = JuliaC.ImageRecipe(
+        file = joinpath(@__DIR__, "SpecializedMethods"),
+        output_type = "--output-exe",
+        trim_mode = "safe",
+        cpu_target = "native",
+        quiet = true,
+    )
+    JuliaC.compile_products(img)
+    link = JuliaC.LinkRecipe(image_recipe=img, outname=exeout)
+    JuliaC.link_products(link)
+    bun = JuliaC.BundleRecipe(link_recipe=link, output_dir=dirname(exeout))
+    JuliaC.bundle_products(bun)
+    exe = joinpath(dirname(exeout), "bin", Sys.iswindows() ? "specialized.exe" : "specialized")
+    @test readlines(`$exe`) == [
+        "show: custom type name Int64 custom type name Array{custom type name, 1}",
+        "mapreduce: 1000 6 1000",
+        "issorted: false true",
+        "invokelatest: 2 11",
+        "maximum: -1.0 2.0",
+    ]
+end
+
 @testset "Trimming: libsimple.jl C application test" begin
     outdir = mktempdir()
     libout = joinpath(outdir, "libsimple")
