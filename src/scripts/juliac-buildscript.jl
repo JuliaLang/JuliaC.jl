@@ -113,7 +113,49 @@ function get_pkgname(source_path)
     return nothing
 end
 
-let usermod
+# The hooks that loaded packages and package extensions define
+function find_hooks(name::Symbol)
+    hooks = Any[]
+    for m in Base.loaded_modules_array()
+        m !== Main && isdefined(m, name) || continue
+        hook = getglobal(m, name)
+        # A package can import another package's hook.
+        any(h -> h === hook, hooks) || push!(hooks, hook)
+    end
+    return hooks
+end
+
+hook_owner(hook) = Base.moduleroot(parentmodule(typeof(hook)))
+
+# What changes if code is added to the program
+program_state() = (Base.get_world_counter(), length(Base.Compiler._entrypoint_mis))
+
+function run_finalize_hooks(hooks::Vector{Any}, code, usermod::Module)
+    items = code.codeinfos
+    pairs = Tuple{Core.CodeInstance,Core.CodeInfo}[
+        (items[i], items[i+1]) for i in 1:length(items)-1
+        if items[i] isa Core.CodeInstance && items[i+1] isa Core.CodeInfo]
+    for hook in hooks
+        state = program_state()
+        try
+            hook(pairs, usermod)
+        catch e
+            println(stderr, "ERROR: `__juliac_finalize__` hook from ", hook_owner(hook), " failed:")
+            showerror(stderr, e, catch_backtrace())
+            println(stderr)
+            exit(1)
+        end
+        if program_state() != state
+            println(stderr, "ERROR: `__juliac_finalize__` hook from ", hook_owner(hook),
+                    " changed the program, which only `__juliac_prepare__` can do")
+            exit(1)
+        end
+    end
+    return nothing
+end
+
+usermod, program_modified = let usermod
+    modifier = nothing # the hook that changed the program
     if isdir(source_path)
         pkgname = get_pkgname(source_path)
         pkgname === nothing && error("Could not determine a package name: no `name` entry in a Project.toml under \"$source_path\"")
@@ -162,6 +204,43 @@ let usermod
             ccall(:jl_add_ccallable_entrypoints, Cvoid, ())
         end
     end
+
+    # Hooks can load packages, which can have hooks too. Hold finalizers on this thread from
+    # before the first hook until `write_compiler_output` checks `program_state()` (unless no
+    # hook changes the program), so a finalizer can't run inside a hook or while JuliaC applies
+    # its overrides below and slip past the check.
+    called = Any[]
+    max_rounds = 4
+    holding_finalizers = false
+    while HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
+        Core.@latestworld
+        hooks = filter(hook -> !any(h -> h === hook, called), find_hooks(:__juliac_prepare__))
+        isempty(hooks) && break
+        max_rounds == 0 && error("`__juliac_prepare__` hooks keep loading packages with other hooks")
+        max_rounds -= 1
+        if !holding_finalizers
+            GC.enable_finalizers(false)
+            holding_finalizers = true
+        end
+        for hook in hooks
+            push!(called, hook)
+            state = program_state()
+            try
+                Base.invokelatest(hook, usermod)
+            catch
+                @error "`__juliac_prepare__` hook from $(hook_owner(hook)) failed"
+                rethrow()
+            end
+            program_state() == state && continue
+            # Hooks compile code for the program as it was loaded, so they would miss what
+            # another hook changes.
+            modifier === nothing ||
+                error("`__juliac_prepare__` hooks from both $(hook_owner(modifier)) and $(hook_owner(hook)) changed the program, but only one can")
+            modifier = hook
+        end
+    end
+    holding_finalizers && modifier === nothing && GC.enable_finalizers(true)
+    usermod, modifier !== nothing
 end
 
 if export_abi !== nothing
@@ -171,6 +250,9 @@ if export_abi !== nothing
         write_abi_metadata(io)
     end
 end
+
+finalize_hooks = HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO ?
+    find_hooks(:__juliac_finalize__) : Any[]
 
 # Run the verifier in the current world (before build-script modifications),
 # so that error messages and types print in their usual way.
@@ -247,20 +329,43 @@ function write_compiler_output()
     Compiler = Base.Compiler
     opts = Base.JLOptions()
     path(p::Ptr{UInt8}) = p == C_NULL ? nothing : unsafe_string(p)
+    function check_program_state(state, msg)
+        program_state() == state && return
+        Core._call_in_world(verify_world, println, stderr, "ERROR: ", msg)
+        exit(1)
+    end
+    state = program_state()
+    program_modified && GC.enable_finalizers(true)
 
     # Run the `atexit` hooks + undo changes to Base's heap due to `__init__` etc.
     # (This must happen before waiting for scheduler quiescence)
     Base.__finish_build()
 
-    # Run the pending finalizers, then keep finalizers from starting more work
-    Compiler.wait_for_other_tasks()
-    GC.gc()
-    GC.enable_finalizers(false)
-    Compiler.wait_for_other_tasks()
+    # Run the pending finalizers, then keep finalizers from starting more work, or from
+    # changing the program once its code is collected
+    if isdefined(Compiler, :wait_and_disable_finalizers)
+        Compiler.wait_and_disable_finalizers()
+    else
+        Compiler.wait_for_other_tasks()
+        GC.gc()
+        GC.enable_finalizers(false)
+        Compiler.wait_for_other_tasks()
+    end
 
     trim = trim_mode != TRIM_NO
+    program_modified && check_program_state(state,
+        "`atexit` hooks or finalizers changed the program after a `__juliac_prepare__` hook did")
+
     compile_all = opts.compile_enabled == Base.JL_OPTIONS_COMPILE_ALL
     code = Compiler.collect_and_infer_code(inference_worlds(trim); trim, compile_all)
+
+    # Let hooks complete the program, in the world from before the overrides above
+    if !isempty(finalize_hooks)
+        state = program_state()
+        Core._call_in_world(verify_world, run_finalize_hooks, finalize_hooks, code, usermod)
+        Compiler.wait_for_other_tasks()
+        check_program_state(state, "a task started by a `__juliac_finalize__` hook changed the program")
+    end
 
     # Check that the code can be trimmed, in the world from before the overrides above
     verify_trim(code, verify_world)
