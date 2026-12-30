@@ -64,6 +64,7 @@ Base.@kwdef mutable struct BundleRecipe
     # `true` derives a salt; a `String` supplies one explicitly.
     privatize::Union{Bool,String} = false
     bundle_lazy_artifacts::Bool = false
+    strip_libraries::Bool = false
 end
 
 include("compiling.jl")
@@ -102,6 +103,7 @@ function _print_usage(io::IO=stdout)
     println(io, "                              Overrides JULIA_CPU_TARGET.")
     println(io, "  --bundle <dir>              Bundle libjulia, stdlibs, and artifacts")
     println(io, "  --bundle-lazy-artifacts     Also bundle lazy artifacts (off by default)")
+    println(io, "  --strip-libraries           Strip symbols from the bundled Julia libraries")
     println(io, "  --privatize[=<salt>]        Privatize bundled libjulia (Unix), optionally with an explicit salt")
     println(io, "  --trim={no*|safe|unsafe|unsafe-warn}")
     println(io, "                              Build a sysimage including only code provably")
@@ -201,6 +203,8 @@ function _parse_cli_args(args::Vector{String})
             end
         elseif arg == "--bundle-lazy-artifacts"
             bundle_recipe.bundle_lazy_artifacts = true
+        elseif arg == "--strip-libraries"
+            bundle_recipe.strip_libraries = true
         elseif arg == "--privatize" || startswith(arg, "--privatize=")
             bundle_recipe.privatize = occursin('=', arg) ? validate_salt(split(arg, '='; limit=2)[2]) : true
         elseif arg == "--verbose"
@@ -224,6 +228,8 @@ function _parse_cli_args(args::Vector{String})
     image_recipe.file == "" && error("No input file specified")
     bundle_recipe.bundle_lazy_artifacts && !bundle_specified &&
             error("--bundle-lazy-artifacts requires --bundle")
+    bundle_recipe.strip_libraries && !bundle_specified &&
+            error("--strip-libraries requires --bundle")
 
     if bundle_specified
         if bundle_recipe.output_dir === nothing

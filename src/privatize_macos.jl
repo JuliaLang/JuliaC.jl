@@ -86,12 +86,12 @@ function _codesign_bundle!(recipe::BundleRecipe)
                 error("Failed to clear quarantine attributes on $p")
         end
     end
-    # Narrow signing set: primary artifact and salted libjulia* copies only
+    # Narrow signing set: primary artifact, salted libjulia* copies and stripped libraries only
     salted_re = r"^[A-Za-z0-9_-]+_libjulia.*\.(dylib)$"
     filtered = String[]
     for p in unique(to_sign)
         b = basename(p)
-        if p == recipe.link_recipe.outname || occursin(salted_re, b)
+        if recipe.strip_libraries || p == recipe.link_recipe.outname || occursin(salted_re, b)
             push!(filtered, p)
         end
     end
