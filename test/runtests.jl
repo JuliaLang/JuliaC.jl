@@ -10,6 +10,7 @@ const TEST_LIB_PROJ = abspath(joinpath(@__DIR__, "lib_project"))
 const TEST_LIB_SRC = joinpath(TEST_LIB_PROJ, "src", "libtest.jl")
 
 include("utils.jl")
+include("windows_privatization.jl")
 
 include("cpu_target.jl")
 include("programatic.jl")

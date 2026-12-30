@@ -74,6 +74,7 @@ include("patchversion.jl")
 include("privatize_common.jl")
 include("privatize_linux.jl")
 include("privatize_macos.jl")
+include("privatize_windows.jl")
 
 export ImageRecipe, LinkRecipe, BundleRecipe
 export compile_products, link_products, bundle_products
@@ -102,7 +103,7 @@ function _print_usage(io::IO=stdout)
     println(io, "                              Overrides JULIA_CPU_TARGET.")
     println(io, "  --bundle <dir>              Bundle libjulia, stdlibs, and artifacts")
     println(io, "  --bundle-lazy-artifacts     Also bundle lazy artifacts (off by default)")
-    println(io, "  --privatize[=<salt>]        Privatize bundled libjulia (Unix), optionally with an explicit salt")
+    println(io, "  --privatize[=<salt>]        Privatize bundled libjulia, optionally with an explicit salt")
     println(io, "  --trim={no*|safe|unsafe|unsafe-warn}")
     println(io, "                              Build a sysimage including only code provably")
     println(io, "                              reachable from methods marked by calling")

@@ -85,6 +85,16 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
     (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode)
 end
 
+# Before Julia 1.14, Base and stdlibs still use bare-name ccall libraries (e.g. PCRE).
+# Serialize a per-runtime search path so these resolve beside that runtime's libjulia
+# even in a non-Julia host. Julia's loader expands this token using julia_bindir, which
+# defaults to jl_get_libdir() on Windows; it does not change the process DLL search path.
+# ImageRecipe is built before the bundling/privatization choice, so all older Windows
+# images get this fallback. Julia 1.14 uses BundledLazyLibraryPath instead.
+if Sys.iswindows() && VERSION < v"1.14.0-DEV"
+    pushfirst!(Base.DL_LOAD_PATH, "@executable_path")
+end
+
 # Load user code
 
 import Base.Experimental.entrypoint
@@ -189,6 +199,10 @@ if use_loaded_libs
     include(joinpath(scripts_dir, "juliac-libdl-overrides.jl"))
 end
 
+if Sys.iswindows() && VERSION < v"1.14.0-DEV"
+    # The C loader looks up this binding by name; keep it reachable under --trim.
+    entrypoint(() -> Base.DL_LOAD_PATH, ())
+end
 entrypoint(Base.task_done_hook, (Task,))
 entrypoint(Base.wait, ())
 if isdefined(Base, :poptask)
