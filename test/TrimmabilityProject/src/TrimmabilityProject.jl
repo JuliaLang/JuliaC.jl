@@ -87,12 +87,14 @@ function _test_cat()
     return _cat1 + _cat2 + _cat3 + _cat4 + _cat5 + _cat6 + _cat7
 end
 
-# reductions with `init` nested in a generator reduction
+# reductions with `init` nested in a generator reduction, and `maximum` without `init`
 function _test_nested_reductions()
     v = [1.0, 0.0, 2.0]
     counted = maximum(count(!iszero, v .* i) for i in 1:3)
     summed = sum(x -> sum(y -> y * x, v; init = 0.0), v; init = 0.0)
-    return string("nested reductions: ", counted, " ", summed)
+    max_val = maximum([1, 2, 3])
+    max_abs = maximum(abs, @view [1.0 -2.0; 3.0 -4.0][1:2, :])
+    return string("nested reductions: ", counted, " ", summed, " ", max_val, " ", max_abs)
 end
 
 # regular expressions, which need the PCRE library to be bundled

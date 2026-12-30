@@ -124,9 +124,9 @@ end
         mapreduce_first(f::F, op::F2, x) where {F,F2} = reduce_first(op, f(x))
 
     _mapreduce(f::F, op::F2, A::AbstractArrayOrBroadcasted) where {F,F2} = _mapreduce(f, op, IndexStyle(A), A)
-    mapreduce_empty(::typeof(identity), op::F, T) where {F} = reduce_empty(op, T)
-    mapreduce_empty(::typeof(abs), op::F, T) where {F}     = abs(reduce_empty(op, T))
-    mapreduce_empty(::typeof(abs2), op::F, T) where {F}    = abs2(reduce_empty(op, T))
+    mapreduce_empty(::typeof(identity), op::F, ::Type{T}) where {F, T} = reduce_empty(op, T)
+    mapreduce_empty(::typeof(abs), op::F, ::Type{T}) where {F, T}      = abs(reduce_empty(op, T))
+    mapreduce_empty(::typeof(abs2), op::F, ::Type{T}) where {F, T}     = abs2(reduce_empty(op, T))
 
     # @noinline in front of function makes the setfield! not work properly
     function throw_eachindex_mismatch_indices(::IndexLinear, inds...)
