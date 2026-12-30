@@ -133,6 +133,41 @@ On certain builds, `--trim` requires `--experimental` (JuliaC will pass it throu
 
 If you pass `--compile-ccallable` (or set `ImageRecipe.add_ccallables = true`), JuliaC will export `ccallable` entrypoints discovered in your code. This is often used when building libraries intended to be called from C or other languages.
 
+### Build hooks (experimental)
+
+A trimmed program has no compiler, so code that is normally compiled on demand, such as GPU kernels, has to be compiled during the build. With `--trim` on Julia 1.14+, packages and package extensions can take part in that by defining one or both of these functions in their top-level module:
+
+```julia
+# whether this is a trimmed program. JuliaC redefines this function to return `true`.
+__juliac_trim__() = false
+
+# called once, when the code of the program is final
+function __juliac_finalize__(code, ctx)
+    for (ci, src) in code
+        # look for objects the program uses, and fill them in
+    end
+end
+```
+
+Code that checks `__juliac_trim__()` has no overhead in regular sessions, as Julia evaluates the call at compile time. A package can thus use it to refer to a mutable placeholder instead of compiling code, look for such placeholders in the code passed to `__juliac_finalize__`, and fill them in. While hooks run, the function still returns `false`.
+
+`code` contains the `(Core.CodeInstance, Core.CodeInfo)` pairs that end up in the program, including code that is only reachable after JuliaC's own overrides (e.g., the target of a `Base.invokelatest` call). It is shared by all hooks, so don't modify it. `ctx` is a named tuple; access its fields by name, as others may be added:
+
+- `ctx.mod`: the module of the program, i.e., the package that is compiled, or `Main` for a script.
+- `ctx.source`: the absolute path of the package directory or script that was given to JuliaC.
+- `ctx.julia`: a `Cmd` that starts Julia with the project, load path, depot path and working directory of the build, no startup file, and a CPU target that regular sessions accept. Use it to run compilers, as packages aren't fully initialized during a build. That process can load the same packages, but it doesn't have the methods a script defines, and it runs the `__init__` functions that the build defers until the program starts.
+- `ctx.modified`: whether `atexit` hooks, finalizers or tasks added definitions or entry points after the program was loaded. A process started with `ctx.julia` doesn't have those. `false` doesn't prove that such a process agrees with the program, as explained below.
+
+Hooks have to respect the following:
+
+- They can't add methods or entry points, or load packages. The build fails if a hook, or a task it started, does.
+- They run after the `atexit` hooks, when Julia's global state (such as the load path, depot path, active project and `Sys.BINDIR`) has been reset, and with finalizers disabled.
+- They shouldn't store `ctx` anywhere the program can reach it, as the command contains the environment variables of the build.
+
+Both `ctx.modified` and the check that hooks don't change the program compare Julia's world counter and the entry points: the former from just before `atexit` hooks run, after JuliaC added its own overrides, until the code of the program is collected, and the latter from before to after the hooks. They don't detect changes to global variables, `ccallable` registrations of existing methods, or definitions that another task adds while JuliaC installs its overrides, including by running a finalizer, as finalizers are only held on the task that builds the program.
+
+The hooks, and the `Core.CodeInstance` and `Core.CodeInfo` objects they get, may change in any release.
+
 ### Platform notes
 
 - macOS/Linux: requires `clang` or `gcc` available on PATH

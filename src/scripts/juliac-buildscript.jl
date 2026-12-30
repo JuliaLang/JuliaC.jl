@@ -82,6 +82,7 @@ source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_a
         end
     end
     source_path == "" && error("Missing required --source <path>")
+    source_path = abspath(source_path)
     (source_path, output_type, add_ccallables, use_loaded_libs, scripts_dir, export_abi, trim_mode)
 end
 
@@ -113,7 +114,72 @@ function get_pkgname(source_path)
     return nothing
 end
 
-let usermod
+# The packages, and package extensions, that define `name`
+function modules_with(name::Symbol)
+    return filter(m -> m !== Main && isdefined(m, name), Base.loaded_modules_array())
+end
+
+# The finalize hooks of loaded packages. A package can import another package's hook.
+function find_finalize_hooks()
+    hooks = Any[]
+    for m in modules_with(:__juliac_finalize__)
+        hook = getglobal(m, :__juliac_finalize__)
+        any(h -> h === hook, hooks) || push!(hooks, hook)
+    end
+    return hooks
+end
+
+# Tell packages that they are part of a trimmed program
+function set_trim_flags()
+    for m in modules_with(:__juliac_trim__)
+        # leave a flag that was imported from another package to that package
+        parentmodule(typeof(getglobal(m, :__juliac_trim__))) === m || continue
+        Base.eval(m, :(__juliac_trim__() = true))
+    end
+end
+
+# What changes if code is added to the program
+program_state() = (Base.get_world_counter(), copy(Base.Compiler._entrypoint_mis))
+
+# A command that starts a regular session in the environment of this process
+function session_cmd()
+    project = Base.active_project()
+    project_arg = project === nothing ? `` : `--project=$(abspath(project))`
+    pathsep = Sys.iswindows() ? ';' : ':'
+    load_path = map(path -> startswith(path, '@') ? path : abspath(path), LOAD_PATH)
+    # The build's `--cpu-target` can be a multi-target list, which a regular session rejects
+    cmd = `$(Base.julia_cmd(; cpu_target="native")) --startup-file=no $project_arg`
+    cmd = addenv(cmd, "JULIA_LOAD_PATH" => join(load_path, pathsep),
+                      "JULIA_DEPOT_PATH" => join(map(abspath, DEPOT_PATH), pathsep))
+    return Cmd(cmd; dir=pwd())
+end
+
+function run_finalize_hooks(hooks::Vector{Any}, code, ctx::NamedTuple)
+    items = code.codeinfos
+    pairs = Tuple{Core.CodeInstance,Core.CodeInfo}[
+        (items[i], items[i+1]) for i in 1:length(items)-1
+        if items[i] isa Core.CodeInstance && items[i+1] isa Core.CodeInfo]
+    for hook in hooks
+        owner = Base.moduleroot(parentmodule(typeof(hook)))
+        state = program_state()
+        try
+            hook(pairs, ctx)
+        catch e
+            println(stderr, "ERROR: `__juliac_finalize__` hook from ", owner, " failed:")
+            showerror(stderr, e, catch_backtrace())
+            println(stderr)
+            exit(1)
+        end
+        if program_state() != state
+            println(stderr, "ERROR: `__juliac_finalize__` hook from ", owner,
+                    " changed the program, whose code is already final")
+            exit(1)
+        end
+    end
+    return nothing
+end
+
+usermod = let usermod
     if isdir(source_path)
         pkgname = get_pkgname(source_path)
         pkgname === nothing && error("Could not determine a package name: no `name` entry in a Project.toml under \"$source_path\"")
@@ -162,6 +228,19 @@ let usermod
             ccall(:jl_add_ccallable_entrypoints, Cvoid, ())
         end
     end
+    usermod
+end
+
+# Packages can take part in building a trimmed program (see "Build hooks" in the README)
+const use_build_hooks = HAS_IMAGE_EMISSION_API && trim_mode != TRIM_NO
+finalize_hooks = use_build_hooks ? find_finalize_hooks() : Any[]
+if !isempty(finalize_hooks)
+    # Hooks are told whether the program changed after it was loaded. Hold finalizers until
+    # `write_compiler_output` starts checking for that, as their changes would go unnoticed among
+    # the definitions below.
+    GC.enable_finalizers(false)
+    # `Base.__finish_build` resets the state that `session_cmd` uses
+    finalize_ctx = (; mod=usermod, source=source_path, julia=session_cmd())
 end
 
 if export_abi !== nothing
@@ -183,6 +262,7 @@ if trim_mode != 0
     include(joinpath(scripts_dir, "juliac-trim-base.jl"))
     include(joinpath(scripts_dir, "juliac-trim-stdlib.jl"))
 end
+use_build_hooks && set_trim_flags()
 
 # Optionally install Libdl overrides to reuse existing loaded libs on absolute dlopen
 if use_loaded_libs
@@ -247,20 +327,44 @@ function write_compiler_output()
     Compiler = Base.Compiler
     opts = Base.JLOptions()
     path(p::Ptr{UInt8}) = p == C_NULL ? nothing : unsafe_string(p)
+    has_hooks = !isempty(finalize_hooks)
+    if has_hooks
+        state = program_state()
+        GC.enable_finalizers(true)
+    end
 
     # Run the `atexit` hooks + undo changes to Base's heap due to `__init__` etc.
     # (This must happen before waiting for scheduler quiescence)
     Base.__finish_build()
 
-    # Run the pending finalizers, then keep finalizers from starting more work
-    Compiler.wait_for_other_tasks()
-    GC.gc()
-    GC.enable_finalizers(false)
-    Compiler.wait_for_other_tasks()
+    # Run the pending finalizers, then keep finalizers from starting more work, or from
+    # changing the program once its code is collected
+    if isdefined(Compiler, :wait_and_disable_finalizers)
+        Compiler.wait_and_disable_finalizers()
+    else
+        Compiler.wait_for_other_tasks()
+        GC.gc()
+        GC.enable_finalizers(false)
+        Compiler.wait_for_other_tasks()
+    end
+    modified = has_hooks && program_state() != state
 
     trim = trim_mode != TRIM_NO
     compile_all = opts.compile_enabled == Base.JL_OPTIONS_COMPILE_ALL
     code = Compiler.collect_and_infer_code(inference_worlds(trim); trim, compile_all)
+
+    # Let packages complete the program, in the world from before the overrides above
+    if has_hooks
+        state = program_state()
+        ctx = (; finalize_ctx..., modified)
+        Core._call_in_world(verify_world, run_finalize_hooks, finalize_hooks, code, ctx)
+        Compiler.wait_for_other_tasks()
+        if program_state() != state
+            Core._call_in_world(verify_world, println, stderr,
+                                "ERROR: a task started by a `__juliac_finalize__` hook changed the program")
+            exit(1)
+        end
+    end
 
     # Check that the code can be trimmed, in the world from before the overrides above
     verify_trim(code, verify_world)
