@@ -5,6 +5,7 @@ using HostCPUFeatures
 using LinearAlgebra
 using REPL: REPL # only loaded, as packages do to avoid invalidations
 using Sockets
+using TOML
 
 world::String = "world!"
 const str = OncePerProcess{String}() do
@@ -110,6 +111,20 @@ function _test_blas()
     return string("blas: ", (A * A)[1, 1])
 end
 
+# parsing, changing and printing a TOML document, with Julia versions whose printer has a
+# single dynamic call for JuliaC to replace
+@static if isdefined(Base.TOML, :Printer) && isdefined(Base.TOML.Printer, :lower_dynamic)
+    function _test_toml()
+        d = TOML.parse("when = 1979-05-27T07:32:00Z\n[deps]\nA = [1, 2]\nB = {c = \"d\"}\n")
+        d["added"] = Any["later", 2.5]
+        io = IOBuffer()
+        TOML.print(io, d; sorted = true)
+        return string("toml: ", replace(String(take!(io)), '\n' => '|'))
+    end
+else
+    _test_toml() = "toml: not supported"
+end
+
 function @main(args::Vector{String})::Cint
     println(Core.stdout, str())
     println(Core.stdout, PROGRAM_FILE)
@@ -132,6 +147,7 @@ function @main(args::Vector{String})::Cint
     println(Core.stdout, _test_nested_reductions())
     println(Core.stdout, _test_regex())
     println(Core.stdout, _test_blas())
+    println(Core.stdout, _test_toml())
 
     try
         sock = connect("localhost", 4900)

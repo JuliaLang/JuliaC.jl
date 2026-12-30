@@ -84,6 +84,20 @@ let
         end
     end
 
+    # `TOML.print` reaches the types that the parser does not return through one dynamic
+    # call. List the ones that are supported instead: other concrete types can be added.
+    if isdefined(Base.TOML, :Printer) && isdefined(Base.TOML.Printer, :lower_dynamic)
+        Dates = find_loaded_root_module(Base.PkgId(
+            Base.UUID("ade2ca70-3891-5945-98fb-dc099432e06a"), "Dates"))
+        types = Dates === nothing ? () : (Dates.DateTime, Dates.Date, Dates.Time)
+        @eval Base.TOML.Printer begin
+            @noinline function lower_dynamic(l::Lowering, @nospecialize(value), @nospecialize(from))
+                $((:(value isa $T && return lower_value(l, value, from)) for T in types)...)
+                error("TOML.print: values of this type are not supported in a trimmed program")
+            end
+        end
+    end
+
     REPL = find_loaded_root_module(Base.PkgId(
         Base.UUID("3fa0cd96-eef1-5676-8a61-b3b8758bbffb"), "REPL"))
     # registers faces with StyledStrings, on Julia 1.13 and later

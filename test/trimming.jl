@@ -60,9 +60,10 @@ end
     # 7. nested reductions with `init` inside a generator reduction
     # 8. regular expressions
     # 9. a matrix product through BLAS
+    # 10. a TOML document, parsed, changed and printed
     output = readchomp(`$actual_exe arg1 arg2`)
     lines = split(output, '\n')
-    @test length(lines) >= 9
+    @test length(lines) >= 10
     @test lines[1] == "Hello, world!"
     @test lines[2] == actual_exe  # PROGRAM_FILE
     @test lines[3] == "arg1"
@@ -72,6 +73,11 @@ end
     @test lines[7] == "nested reductions: 2 9.0"
     @test lines[8] == "regex: julia a#b#c# 4 true"
     @test lines[9] == "blas: 32.0"
+    if isdefined(Base.TOML, :Printer) && isdefined(Base.TOML.Printer, :lower_dynamic)
+        @test lines[10] == "toml: added = [\"later\", 2.5]|when = 1979-05-27T07:32:00.000Z||[deps]|A = [1, 2]||    [deps.B]|    c = \"d\"|"
+    else
+        @test lines[10] == "toml: not supported"
+    end
 
     # stdlib JLL libraries the app uses, which on Windows are in `Sys.BINDIR`
     bundled = Set{String}()
