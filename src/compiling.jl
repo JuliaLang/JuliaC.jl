@@ -144,7 +144,9 @@ function compile_products(recipe::ImageRecipe)
             push!(strip_args, "--trim=$(recipe.trim_mode)")
         end
     end
-    if recipe.output_type == "--output-bc"
+    use_pgo = recipe.pgo_train !== nothing
+    use_pgo && check_pgo_supported(recipe)
+    if recipe.output_type == "--output-bc" || use_pgo
         image_arg = "--output-bc"
     else
         image_arg = "--output-o"
@@ -235,9 +237,20 @@ function compile_products(recipe::ImageRecipe)
         tmpdir = mktempdir()
         recipe.img_path = joinpath(tmpdir, "image.o.a")
     end
+    if use_pgo
+        # Before the slow compilation, since this may need to download them
+        pgo_tools = llvm_tools(recipe)
+        pgo_dir = mktempdir()
+        image_output = joinpath(pgo_dir, "image.bc.a")
+    else
+        image_output = recipe.img_path
+    end
     # Build command incrementally to guarantee proper token separation
     cmd = `$(build_julia_cmd(;cpu_target=recipe.cpu_target)) --startup-file=no --history-file=no`
-    cmd = `$cmd --project=$project_arg $(image_arg) $(recipe.img_path) --output-incremental=no`
+    cmd = `$cmd --project=$project_arg $(image_arg) $(image_output) --output-incremental=no`
+    # Without an object file to write, some versions of Julia infer differently, which can fail
+    # the trim verifier
+    use_pgo && (cmd = `$cmd --output-o $(image_output).o`)
     for a in strip_args
         cmd = `$cmd $a`
     end
@@ -281,8 +294,8 @@ function compile_products(recipe::ImageRecipe)
     recipe.verbose && println("Compilation took $((time_ns() - compile_time)/1e9) s")
     # Print compiled image size
     if recipe.verbose
-        @assert isfile(recipe.img_path)
-        img_sz = stat(recipe.img_path).size
+        @assert isfile(image_output)
+        img_sz = stat(image_output).size
         println("Image size: ", Base.format_bytes(img_sz))
     end
     # If C shim sources are provided, compile them to objects for linking stage
@@ -304,6 +317,11 @@ function compile_products(recipe::ImageRecipe)
     end
     obj = _compile_jl_options_shim(recipe.jl_options; verbose=recipe.verbose)
     push!(recipe.extra_objects, obj)
+    if use_pgo
+        pgo_optimize(recipe, pgo_tools, image_output, pgo_dir)
+        rm(pgo_dir; recursive=true)
+    end
+    return nothing
 end
 
 const _SUPPORTED_JL_OPTIONS = Set([

@@ -71,6 +71,7 @@ julia --project -e "using JuliaC; JuliaC.main(ARGS)" -- \
   from the product and Julia versions. An explicit salt must match
   `[A-Za-z_][A-Za-z0-9_]*` and contain at most 8 characters.
 - `--trim[=mode]`: Enable code trimming (e.g. `--trim=safe`). Use `--trim=no` to disable.
+- `--pgo <command>`: Optimize with a profile from running `<command>` (see [Profile-guided optimization](#profile-guided-optimization)).
 - `--compile-ccallable`: Export `ccallable` entrypoints (see C-callable section).
 - `--experimental`: Forwarded to Julia; required for `--trim` on some builds.
 - `--verbose`: Print underlying commands and timing.
@@ -128,6 +129,30 @@ binary size:
 ```
 
 On certain builds, `--trim` requires `--experimental` (JuliaC will pass it through if needed).
+
+### Profile-guided optimization
+
+With `--pgo`, JuliaC builds the program twice. The first build counts calls and branches while it
+runs a training command, and the second uses the counts to optimize the code that ran. `{}` in the
+command stands for the path of the program:
+
+```bash
+juliac --output-exe app --bundle build --trim=safe --pgo '{} train.json' MyApp
+```
+
+The command isn't run by a shell. To train with several inputs, or to train a library, pass a
+script that takes the path as an argument: `--pgo './train.sh {}'`. In the library API, set
+`ImageRecipe.pgo_train` to a function that takes the path, and `ImageRecipe.pgo_ld_flags` to the
+linker flags that the program needs.
+
+- It helps code with many branches and calls most, such as parsers. Numerical code rarely gains.
+- Train with typical inputs. Code that training doesn't reach isn't optimized further.
+- With several CPU targets, only the code for the one that the training machine uses gains. To
+  choose it, set a single target with `--cpu-target`.
+- The program has to exit normally to write its profile, not be killed by a signal.
+- The first use downloads LLVM's tools (about 150 MB).
+- On Julia 1.14 and later, functions that LLVM inlined are missing from backtraces.
+- It needs 64-bit Linux or macOS.
 
 ### C-callable entrypoints
 

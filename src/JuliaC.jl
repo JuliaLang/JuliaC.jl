@@ -37,6 +37,11 @@ Base.@kwdef mutable struct ImageRecipe
     # Keys and values use Julia CLI syntax (e.g. "handle-signals" => "no", "threads" => "1").
     # Auto-populated with safe defaults for --output-lib.
     jl_options::Dict{String,String} = Dict{String,String}()
+    # For profile-guided optimization: a function that runs a training workload with the
+    # instrumented product at the path it is called with.
+    pgo_train::Any = nothing
+    # Linker flags for the instrumented product, like `LinkRecipe.ld_flags` for the final one
+    pgo_ld_flags::Vector{String} = String[]
 end
 
 """
@@ -68,6 +73,7 @@ end
 
 include("compiling.jl")
 include("linking.jl")
+include("pgo.jl")
 include("runtime_libraries.jl")
 include("bundling.jl")
 include("patchversion.jl")
@@ -111,6 +117,8 @@ function _print_usage(io::IO=stdout)
     println(io, "                              With unsafe-warn warnings will be printed for")
     println(io, "                              dynamic call sites that might lead to such errors.")
     println(io, "                              In safe mode compile-time errors are given instead.")
+    println(io, "  --pgo <command>             Optimize with a profile from running <command>, in which")
+    println(io, "                              {} stands for the program: --pgo '{} input.txt'")
     println(io, "  --compile-ccallable         Export ccallable entrypoints")
     println(io, "  --jl-option <key=value>     Set a Julia option using CLI syntax (supported: handle-signals=[yes/no], threads=[N])")
     println(io, "  --export-abi <file>         Emit type / function information for the ABI (in JSON format)")
@@ -155,6 +163,15 @@ function _parse_cli_args(args::Vector{String})
             image_recipe.trim_mode = mode
         elseif arg == "--trim"
             image_recipe.trim_mode = "safe"
+        elseif arg == "--pgo" || startswith(arg, "--pgo=")
+            if startswith(arg, "--pgo=")
+                command = split(arg, '='; limit=2)[2]
+            else
+                i == length(args) && error("--pgo requires a command")
+                command = args[i+1]
+                i += 1
+            end
+            image_recipe.pgo_train = pgo_train_command(command)
         elseif arg == "--experimental"
             push!(image_recipe.julia_args, arg)
         elseif arg == "--compile-ccallable"
