@@ -152,7 +152,7 @@ linker flags that the program needs.
 - The program has to exit normally to write its profile, not be killed by a signal.
 - The first use downloads LLVM's tools (about 150 MB).
 - On Julia 1.14 and later, functions that LLVM inlined are missing from backtraces.
-- It needs 64-bit Linux or macOS.
+- It needs 64-bit Linux, macOS or Windows.
 
 ### C-callable entrypoints
 

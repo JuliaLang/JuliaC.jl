@@ -12,7 +12,7 @@ const TEST_PGO_PROJ = abspath(joinpath(@__DIR__, "PGOProject"))
     @test_throws "runs the program as `{}`" parse_args("--pgo", "./train.sh")
 end
 
-if (Sys.islinux() || Sys.isapple()) && Sys.WORD_SIZE == 64
+if Sys.WORD_SIZE == 64
 @testset "PGO" begin
     @eval module PGOReference
         include($(joinpath(TEST_PGO_PROJ, "src", "PGOProject.jl")))
@@ -24,17 +24,18 @@ if (Sys.islinux() || Sys.isapple()) && Sys.WORD_SIZE == 64
         args = ["--output-exe", "pgo", "--bundle", outdir, "--trim=safe", "--experimental", "--quiet",
                 "--pgo", "{} 500", TEST_PGO_PROJ]
         cd(() -> JuliaC._main_cli(args), outdir)
-        @test readchomp(`$(joinpath(outdir, "bin", "pgo")) 500`) == expected
+        @test readchomp(`$(joinpath(outdir, "bin", Sys.iswindows() ? "pgo.exe" : "pgo")) 500`) == expected
     end
 
     @testset "library" begin
-        ctest = joinpath(mktempdir(), "ctest")
+        ctest = joinpath(mktempdir(), Sys.iswindows() ? "ctest.exe" : "ctest")
         libdl = Sys.islinux() ? `-ldl` : ``
         run(`$(JuliaC.get_compiler_cmd()) $(cflags()) -o $ctest $(joinpath(@__DIR__, "c", "ctest.c")) $libdl`)
         trained = String[]
         function train(lib)
             push!(trained, lib)
-            @test contains(read(lib, String), "/pgo_ld_flags")
+            # The linker ignores this flag on Windows
+            Sys.iswindows() || @test contains(read(lib, String), "/pgo_ld_flags")
             run(`$ctest $lib`)
         end
         img = ImageRecipe(; file=TEST_PGO_PROJ, output_type="--output-lib", trim_mode="safe",
@@ -44,7 +45,10 @@ if (Sys.islinux() || Sys.isapple()) && Sys.WORD_SIZE == 64
         @test !ispath(dirname(only(trained)))
         link = LinkRecipe(image_recipe=img, outname=joinpath(mktempdir(), "libpgo"))
         link_products(link)
-        @test success(`$ctest $(link.outname)`)
+        env = Sys.iswindows() ? ("PATH" => string(Sys.BINDIR, ";", ENV["PATH"]),) : ()
+        withenv(env...) do
+            @test success(pipeline(`$ctest $(link.outname)`; stderr))
+        end
     end
 
     @testset "errors" begin

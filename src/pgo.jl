@@ -19,7 +19,7 @@ function llvm_tools(recipe::ImageRecipe)
     run_with_suppressed_output(cmd; quiet=!recipe.verbose) ||
         error("Could not install LLVM_jll v$version, which PGO needs.")
     artifact_dir, libpath = readlines(out)
-    libpath_var = Sys.isapple() ? "DYLD_FALLBACK_LIBRARY_PATH" : "LD_LIBRARY_PATH"
+    libpath_var = Sys.iswindows() ? "PATH" : Sys.isapple() ? "DYLD_FALLBACK_LIBRARY_PATH" : "LD_LIBRARY_PATH"
     return tool -> addenv(`$(joinpath(artifact_dir, "tools", tool))`, libpath_var => libpath)
 end
 
@@ -74,7 +74,9 @@ end
 # The names of the functions that ran, from a profile in LLVM's text format
 function executed_functions(profile::AbstractString)
     executed = Set{String}()
-    for record in eachsplit(read(profile, String), "\n\n"; keepempty=false)
+    # LLVM's tools write Windows line endings there
+    text = replace(read(profile, String), "\r\n" => "\n")
+    for record in eachsplit(text, "\n\n"; keepempty=false)
         # name, hash, number of counters, counters
         fields = filter(!startswith(r"[#:]"), split(record, '\n'; keepempty=false))
         any(!=("0"), @view fields[4:end]) && push!(executed, fields[1])
@@ -83,8 +85,8 @@ function executed_functions(profile::AbstractString)
 end
 
 function check_pgo_supported(recipe::ImageRecipe)
-    (Sys.islinux() || Sys.isapple()) && Sys.WORD_SIZE == 64 ||
-        error("PGO is only supported on 64-bit Linux and macOS.")
+    (Sys.islinux() || Sys.isapple() || Sys.iswindows()) && Sys.WORD_SIZE == 64 ||
+        error("PGO is only supported on 64-bit Linux, macOS and Windows.")
     recipe.output_type in ("--output-o", "--output-bc") &&
         error("PGO has to run a linked product, so it can't be used with $(recipe.output_type).")
     return nothing
@@ -99,8 +101,10 @@ function pgo_optimize(recipe::ImageRecipe, tools, bitcode::AbstractString, dir::
         recipe.verbose && println("Running: $(Cmd(cmd.exec))")
         run_with_suppressed_output(cmd; quiet=recipe.quiet) || error("$tool failed")
     end
+    # On Windows, Julia 1.14 and later write bitcode that is marked as ELF
+    target = Sys.iswindows() ? `-mtriple=x86_64-w64-windows-gnu` : ``
     function emit_object(file)
-        run_tool("llc", `-O2 -filetype=obj -relocation-model=pic -pgso=false $file -o $file.o`)
+        run_tool("llc", `$target -O2 -filetype=obj -relocation-model=pic -pgso=false $file -o $file.o`)
         return file * ".o"
     end
     parallel_map(f, xs) = asyncmap(f, xs; ntasks=Sys.CPU_THREADS)
@@ -115,7 +119,7 @@ function pgo_optimize(recipe::ImageRecipe, tools, bitcode::AbstractString, dir::
 
     instrumented = parallel_map(text) do file
         # Value profiling needs compiler-rt's profile runtime
-        run_tool("opt", `-passes=pgo-instr-gen,instrprof -disable-vp $file -o $file.instrumented`)
+        run_tool("opt", `$target -passes=pgo-instr-gen,instrprof -disable-vp $file -o $file.instrumented`)
         emit_object(file * ".instrumented")
     end
     profiles = mkdir(joinpath(dir, "profiles"))
@@ -130,7 +134,9 @@ function pgo_optimize(recipe::ImageRecipe, tools, bitcode::AbstractString, dir::
     link_products(link)
 
     recipe.quiet || println("Running the PGO training workload")
-    recipe.pgo_train(link.outname)
+    # Windows has no rpath to find Julia's libraries with
+    env = Sys.iswindows() ? ("PATH" => string(Sys.BINDIR, ";", ENV["PATH"]),) : ()
+    withenv(() -> recipe.pgo_train(link.outname), env...)
     raw = readdir(profiles; join=true)
     isempty(raw) &&
         error("The PGO training workload wrote no profile. It has to run the program, which has to exit normally.")
@@ -161,7 +167,7 @@ function pgo_optimize(recipe::ImageRecipe, tools, bitcode::AbstractString, dir::
     optimized = joinpath(dir, "hot.bc")
     # Training doesn't take every branch, so don't optimize the others for size. Inlining must not
     # add alias information again.
-    run_tool("opt", `-passes=pgo-instr-use,default\<O2\> -pgo-test-profile-file=$profile -disable-vp -pgso=false -enable-noalias-to-md-conversion=false $linked -o $optimized`)
+    run_tool("opt", `$target -passes=pgo-instr-use,default\<O2\> -pgo-test-profile-file=$profile -disable-vp -pgso=false -enable-noalias-to-md-conversion=false $linked -o $optimized`)
     rm(recipe.img_path; force=true)
     run_tool("llvm-ar", `rcs $(recipe.img_path) $(emit_object(optimized)) $(last.(split_modules)) $data`)
     return nothing
