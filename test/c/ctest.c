@@ -1,5 +1,12 @@
 #include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#define dlopen(path, flags) LoadLibraryA(path)
+#define dlsym GetProcAddress
+#define dlerror() "see GetLastError"
+#else
 #include <dlfcn.h>
+#endif
 
 typedef int (*fn_t)(int);
 
